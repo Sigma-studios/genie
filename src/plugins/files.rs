@@ -171,6 +171,11 @@ fn rank(name: &str, query: &str) -> Option<Rank> {
     if query.is_empty() {
         return Some(Rank::Prefix);
     }
+    // A pattern for the whole name, `*.blend`: every match is as good.
+    if query.contains(['*', '?']) {
+        let (name, pattern): (Vec<char>, Vec<char>) = (lower.chars().collect(), query.chars().collect());
+        return glob(&name, &pattern).then_some(Rank::Exact);
+    }
     // Lowercasing can change lengths; word starts are only checked if it didn't.
     let same_layout = lower.len() == name.len();
     if let Some(end) = lower.len().checked_sub(query.len()).filter(|&end| end > 0 && lower.ends_with(&query))
@@ -191,6 +196,29 @@ fn rank(name: &str, query: &str) -> Option<Rank> {
         best = Some(Rank::Substring);
     }
     best
+}
+
+/// `*` any run of characters, `?` any one, the rest as is. Greedy with one
+/// backtrack point, as répertoire matches.
+fn glob(name: &[char], pattern: &[char]) -> bool {
+    let (mut n, mut p) = (0, 0);
+    let mut back: Option<(usize, usize)> = None;
+    while n < name.len() {
+        if pattern.get(p) == Some(&'*') {
+            back = Some((p, n));
+            p += 1;
+        } else if pattern.get(p).is_some_and(|&c| c == '?' || c == name[n]) {
+            n += 1;
+            p += 1;
+        } else if let Some((bp, bn)) = back {
+            p = bp + 1;
+            n = bn + 1;
+            back = Some((bp, bn + 1));
+        } else {
+            return false;
+        }
+    }
+    pattern[p..].iter().all(|&c| c == '*')
 }
 
 /// Daemon order: rank, then shorter names, then larger sizes. With nothing
@@ -463,6 +491,11 @@ mod tests {
         assert_eq!(rank(".blender", ".blend"), Some(Rank::Prefix));
         assert_eq!(rank(".config", ".conf"), Some(Rank::Prefix));
         assert_eq!(rank("nginx.conf", ".conf"), Some(Rank::Suffix));
+        assert_eq!(rank("Newton.BLEND", "*.blend"), Some(Rank::Exact));
+        assert_eq!(rank(".blender", "*.blend"), None);
+        assert_eq!(rank("a1.rs", "a?.rs"), Some(Rank::Exact));
+        assert_eq!(rank("abcbcd", "a*bcd"), Some(Rank::Exact));
+        assert_eq!(rank("été.mp4", "?té*"), Some(Rank::Exact));
         assert_eq!(rank("profile", "file"), Some(Rank::Substring));
         assert_eq!(rank("main.rs", "zzz"), None);
         assert_eq!(rank("anything", ""), Some(Rank::Prefix));
