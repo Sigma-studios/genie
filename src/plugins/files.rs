@@ -65,6 +65,8 @@ struct Hit {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Rank {
     Exact,
+    /// Ends the name, at a word start: `.blend` in `scene.blend`.
+    Suffix,
     Prefix,
     Word,
     Substring,
@@ -74,6 +76,7 @@ impl Rank {
     fn parse(name: &str) -> Self {
         match name {
             "exact" => Self::Exact,
+            "suffix" => Self::Suffix,
             "prefix" => Self::Prefix,
             "word" => Self::Word,
             _ => Self::Substring,
@@ -83,6 +86,7 @@ impl Rank {
     fn score(self) -> f32 {
         match self {
             Self::Exact => 1.0,
+            Self::Suffix => 0.9,
             Self::Prefix => 0.8,
             Self::Word => 0.6,
             Self::Substring => 0.4,
@@ -165,6 +169,13 @@ fn rank(name: &str, query: &str) -> Option<Rank> {
     }
     // Lowercasing can change lengths; word starts are only checked if it didn't.
     let same_layout = lower.len() == name.len();
+    if let Some(end) = lower.len().checked_sub(query.len()).filter(|&end| end > 0 && lower.ends_with(&query))
+        && same_layout
+        && name.is_char_boundary(end)
+        && (word_start(name, end) || query.starts_with(|c: char| !c.is_alphanumeric()))
+    {
+        return Some(Rank::Suffix);
+    }
     let mut best = None;
     for (at, _) in lower.match_indices(&query) {
         if at == 0 {
@@ -405,8 +416,14 @@ mod tests {
     fn ranks_like_the_daemon() {
         assert_eq!(rank("main.rs", "main.rs"), Some(Rank::Exact));
         assert_eq!(rank("main.rs", "MAIN"), Some(Rank::Prefix));
-        assert_eq!(rank("my_file", "file"), Some(Rank::Word));
-        assert_eq!(rank("myFile", "file"), Some(Rank::Word));
+        assert_eq!(rank("my_file", "file"), Some(Rank::Suffix));
+        assert_eq!(rank("my_file.txt", "file"), Some(Rank::Word));
+        assert_eq!(rank("myFile", "file"), Some(Rank::Suffix));
+        assert_eq!(rank("myFiles", "file"), Some(Rank::Word));
+        assert_eq!(rank("Newton.blend", ".blend"), Some(Rank::Suffix));
+        assert_eq!(rank(".blender", ".blend"), Some(Rank::Prefix));
+        assert_eq!(rank(".config", ".conf"), Some(Rank::Prefix));
+        assert_eq!(rank("nginx.conf", ".conf"), Some(Rank::Suffix));
         assert_eq!(rank("profile", "file"), Some(Rank::Substring));
         assert_eq!(rank("main.rs", "zzz"), None);
         assert_eq!(rank("anything", ""), Some(Rank::Prefix));
