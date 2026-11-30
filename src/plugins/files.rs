@@ -36,8 +36,12 @@ use std::path::Path;
 use std::time::Duration;
 
 /// The list says how many more there are and grows when asked, so a broad
-/// query like `.png` gets plenty to go through.
-const LIMIT: usize = 200;
+/// query like `.png` gets plenty to go through. Past this, a last row says
+/// how many more match and opens them all in Fractale. Measured on 1.3M
+/// names: a search takes 85-165 ms whatever the limit (the scan over every
+/// name is most of it); 1000 results add about 3 ms and 190 KiB over 200,
+/// 10 000 add 35 ms and 1.7 MiB, more rows than anyone scrolls.
+const LIMIT: usize = 1000;
 /// Folders followed per path segment. Only exact names are followed, so this
 /// only bites on common names (`src/`, `target/`).
 const ANCHORS: usize = 20;
@@ -203,10 +207,12 @@ fn base_name(path: &str) -> &str {
     Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path)
 }
 
-fn search(query: &str) -> Result<Vec<Hit>, String> {
+/// The best matches, and how many there are in all (as many as were sent,
+/// from a répertoire too old to count).
+fn search(query: &str) -> Result<(Vec<Hit>, usize), String> {
     let mut daemon = Daemon::connect(Duration::from_secs(2))?;
     let answer = daemon.request(json!({"type": "Search", "query": query, "limit": LIMIT}))?;
-    Ok(list(&answer["results"])
+    let hits: Vec<Hit> = list(&answer["results"])
         .iter()
         .map(|r| Hit {
             path: wire_path(r, "path"),
@@ -214,7 +220,33 @@ fn search(query: &str) -> Result<Vec<Hit>, String> {
             bytes: r["bytes"].as_u64(),
             rank: Rank::parse(r["rank"].as_str().unwrap_or("")),
         })
-        .collect())
+        .collect();
+    let total = (answer["total"].as_u64().unwrap_or(0) as usize).max(hits.len());
+    Ok((hits, total))
+}
+
+/// The last row when there are more matches than were listed: Enter shows
+/// them all in Fractale's search.
+fn more_item(query: &str, listed: usize, total: usize) -> Option<Item> {
+    let more = total.checked_sub(listed).filter(|&n| n > 0)?;
+    let argv = ["fractale", "--search", query].map(String::from).to_vec();
+    let item = Item::new("files.more", format!("{} more", thousands(more)), "Show them all in Fractale", Icon::Theme("system-search".into()))
+        .action(Action::new("open", "Show them all in Fractale", Effect::Spawn { argv, cwd: None, id: "fractale".into() }));
+    // Below every file.
+    Some(item.score(-10.0))
+}
+
+/// 12345 → "12 345", as French writes it.
+fn thousands(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push('\u{202f}');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// `a/b/c`: folders named a (anywhere), then b directly inside, then whatever
@@ -329,10 +361,11 @@ fn preview(path: &str) -> Option<Preview> {
 
 /// A plain name in the regular search: a few files above the web search, and
 /// the rest below it.
-fn regular_items(hits: Vec<Hit>) -> Vec<Item> {
+fn regular_items(hits: Vec<Hit>, more: Option<Item>) -> Vec<Item> {
     hits.into_iter()
         .enumerate()
         .map(|(i, hit)| make_item(hit, "", "", i).tier(if i < REGULAR_LIMIT { TIER } else { AFTER_WEB }))
+        .chain(more.map(|m| m.tier(AFTER_WEB)))
         .collect()
 }
 
@@ -381,24 +414,30 @@ impl Plugin for Files {
                 return;
             }
             // Nothing to say if the daemon's down: this wasn't asked for.
-            if let Ok(hits) = search(text) {
-                query.send(regular_items(hits));
+            if let Ok((hits, total)) = search(text) {
+                let more = more_item(text, hits.len(), total);
+                query.send(regular_items(hits, more));
             }
             return;
         }
         let typed = text.rsplit_once('/').map_or(String::new(), |(base, _)| format!("{base}/"));
+        // Only a name search is counted past what it lists.
+        let mut more = None;
         let hits = if text.starts_with(['/', '~']) {
             Ok(list_real(text))
         } else if text.contains('/') {
             search_path(text)
         } else if text.chars().count() >= 2 {
-            search(text)
+            search(text).map(|(hits, total)| {
+                more = more_item(text, hits.len(), total);
+                hits
+            })
         } else {
             return;
         };
         match hits {
             Ok(hits) if regular => query.send(hits.into_iter().enumerate().map(|(i, h)| make_item(h, "", &typed, i).tier(TIER)).collect()),
-            Ok(hits) => query.send(hits.into_iter().enumerate().map(|(i, h)| make_item(h, "/files ", &typed, i)).collect()),
+            Ok(hits) => query.send(hits.into_iter().enumerate().map(|(i, h)| make_item(h, "/files ", &typed, i)).chain(more).collect()),
             Err(_) if regular => {}
             Err(error) => {
                 query.send(vec![Item::new("files.error", "Répertoire", error, Icon::Theme("dialog-warning".into())).score(1.0)]);
@@ -470,10 +509,26 @@ mod tests {
     #[test]
     fn a_few_files_come_before_the_web_and_the_rest_after() {
         let hit = |i: usize| Hit { path: format!("/x/{i}.png"), kind: "file".into(), bytes: None, rank: Rank::Substring };
-        let items = regular_items((0..7).map(hit).collect());
+        let items = regular_items((0..7).map(hit).collect(), None);
         let tiers: Vec<u8> = items.iter().map(|i| i.tier).collect();
         assert_eq!(tiers, [TIER, TIER, TIER, TIER, AFTER_WEB, AFTER_WEB, AFTER_WEB]);
         assert!(items[3].score > items[4].score, "the daemon's order stays");
+    }
+
+    #[test]
+    fn more_matches_than_listed_end_the_list() {
+        assert!(more_item(".png", 1000, 1000).is_none());
+        let more = more_item(".png", 1000, 13_456).unwrap();
+        assert_eq!(more.title, "12\u{202f}456 more");
+        let hit = |i: usize| Hit { path: format!("/x/{i}.png"), kind: "file".into(), bytes: None, rank: Rank::Substring };
+        let items = regular_items((0..1000).map(hit).collect(), Some(more));
+        let last = items.last().unwrap();
+        assert_eq!((last.id.as_str(), last.tier), ("files.more", AFTER_WEB));
+        assert!(items.iter().all(|i| i.id == "files.more" || i.score > last.score), "below every file");
+        match &last.actions[0].effect {
+            Effect::Spawn { argv, .. } => assert_eq!(argv, &["fractale", "--search", ".png"]),
+            _ => panic!("Enter should start Fractale"),
+        }
     }
 
     #[test]
