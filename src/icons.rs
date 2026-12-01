@@ -14,9 +14,13 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::sync::mpsc::Sender;
+use std::time::Duration;
+use std::time::Instant;
 
 /// Pixels, for 39 points at scale 2.
 const SIZE: u32 = 78;
+/// How long a theme index serves before a missing icon has it built again.
+const REINDEX: Duration = Duration::from_secs(10);
 /// After the desktop's theme and the ones it inherits from.
 const FALLBACKS: [&str; 4] = ["breeze", "hicolor", "Adwaita", "gnome"];
 
@@ -43,7 +47,8 @@ impl Icons {
         let (requests, incoming) = mpsc::channel::<Icon>();
         let sender = events;
         std::thread::spawn(move || {
-            let index = ThemeIndex::build();
+            let mut index = ThemeIndex::build();
+            let mut built = Instant::now();
             for icon in incoming {
                 // Art comes over the network, which shouldn't hold up the rest.
                 if let Icon::Url(url) = &icon {
@@ -57,7 +62,16 @@ impl Icons {
                 let image = match &icon {
                     Icon::Theme(name) => match embedded(name) {
                         Some(svg) => render_svg(svg),
-                        None => index.find(name).and_then(|path| load_theme_icon(&path)),
+                        None => {
+                            // Not there: maybe installed since genie started (an
+                            // app a rebuild added), so look again, at most every
+                            // few seconds as a missing icon is common.
+                            if index.find(name).is_none() && built.elapsed() > REINDEX {
+                                index = ThemeIndex::build();
+                                built = Instant::now();
+                            }
+                            index.find(name).and_then(|path| load_theme_icon(&path))
+                        }
                     },
                     Icon::File(path) => load_file(path),
                     Icon::Url(_) => None,
