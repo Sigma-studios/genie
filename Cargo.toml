@@ -17,6 +17,8 @@ smithay-clipboard = "0.7"
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 pollster = "0.4"
+# Watching the Wayland connection for the compositor leaving.
+libc = "0.2"
 log = "0.4"
 env_logger = { version = "0.11", default-features = false, features = ["humantime"] }
 

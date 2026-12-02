@@ -962,6 +962,7 @@ dependencies = [
  "egui-wgpu",
  "env_logger",
  "image 0.25.10",
+ "libc",
  "log",
  "mime_guess",
  "percent-encoding",

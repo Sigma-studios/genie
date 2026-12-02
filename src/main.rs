@@ -39,6 +39,7 @@ use smithay_client_toolkit::shell::xdg::window::WindowDecorations;
 use std::io::BufRead;
 use std::io::BufReader;
 use std::io::Write;
+use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixListener;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
@@ -173,6 +174,34 @@ fn listen(events: Sender<Event>) {
     });
 }
 
+/// Leaves when the compositor goes, at logout: with nothing left to show on,
+/// staying would keep the socket and the next session's Génie would find it
+/// "already running", while its `genie toggle` showed nothing. wayapp's reader
+/// thread only prints the error and stops, so the daemon wouldn't know.
+fn quit_with_compositor(conn: &wayland_client::Connection) {
+    let fd = conn.backend().poll_fd().as_raw_fd();
+    std::thread::spawn(move || {
+        // No events asked for: poll still wakes on a hangup or an error, and
+        // reads nothing the dispatcher is waiting for.
+        let mut watched = libc::pollfd { fd, events: 0, revents: 0 };
+        loop {
+            // SAFETY: one valid pollfd; the connection, and so its fd, lasts as
+            // long as the daemon.
+            let ready = unsafe { libc::poll(&mut watched, 1, -1) };
+            if ready > 0 && watched.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
+                break;
+            }
+            if ready < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                log::warn!("can't watch the Wayland connection: {}", std::io::Error::last_os_error());
+                return;
+            }
+        }
+        log::info!("the compositor is gone, quitting");
+        let _ = std::fs::remove_file(socket_path());
+        std::process::exit(0);
+    });
+}
+
 /// What exists only while the launcher shows. Fields drop in order, and the
 /// swapchain has to go before the surface it's made from.
 struct Shown {
@@ -248,6 +277,7 @@ fn daemon() {
     let mut app = Application::new(move |token| {
         let _ = wayland_events.send(Event::Wayland(token));
     });
+    quit_with_compositor(&app.conn);
     let probe = app.compositor_state.create_surface(&app.qh);
     let started = Instant::now();
     let gpu = Gpu::new(&app.conn, &probe);
