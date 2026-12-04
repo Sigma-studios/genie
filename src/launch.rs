@@ -1,6 +1,11 @@
 //! Starting things. Each program gets its own app-<id>-<rand>.scope, the XDG
 //! convention Plasma follows, or task managers file it under the launcher.
+//!
+//! An app's new window can also be placed: launch.toml (config.rs) gives a
+//! command to go before the app's own, inside its scope, for each place. Génie
+//! knows nothing of how: on niri it's niri-place, elsewhere nothing.
 
+use crate::config;
 use std::path::Path;
 use std::process::Command;
 use std::process::Stdio;
@@ -15,6 +20,37 @@ pub fn spawn(argv: &[String], cwd: Option<&Path>, id: &str, token: Option<&str>)
         .arg(program)
         .args(&argv[1..]);
     run(command, cwd, token);
+}
+
+/// Where an app's new window goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// A screen of its own, the others left as they are.
+    Screen,
+    /// Beside the window in front, sharing its screen.
+    Beside,
+}
+
+/// The app's command, with what launch.toml puts before it for this place.
+pub fn placed(place: Place, argv: &[String]) -> Vec<String> {
+    let launch = config::load_launch();
+    let prefix = match place {
+        Place::Screen => &launch.screen,
+        Place::Beside => &launch.beside,
+    };
+    prefixed(prefix, argv, on_path)
+}
+
+/// A prefix whose program isn't there would start nothing at all: then the
+/// app starts as it is, unplaced.
+fn prefixed(prefix: &[String], argv: &[String], exists: impl Fn(&str) -> bool) -> Vec<String> {
+    match prefix.first() {
+        Some(program) if !exists(program) => {
+            log::warn!("{program} isn't on PATH: starting {argv:?} where it falls");
+            argv.to_vec()
+        }
+        _ => prefix.iter().chain(argv).cloned().collect(),
+    }
 }
 
 pub fn open(target: &str, token: Option<&str>) {
@@ -83,6 +119,15 @@ pub fn on_path(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_prefix_goes_first_when_its_program_is_there() {
+        let argv = ["vivaldi".to_string(), "--new-window".to_string()];
+        let prefix = ["niri-place", "beside", "--"].map(String::from);
+        assert_eq!(prefixed(&prefix, &argv, |_| true), ["niri-place", "beside", "--", "vivaldi", "--new-window"]);
+        assert_eq!(prefixed(&prefix, &argv, |_| false), argv);
+        assert_eq!(prefixed(&[], &argv, |_| false), argv);
+    }
 
     #[test]
     fn unit_names_stay_valid() {

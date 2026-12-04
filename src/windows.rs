@@ -1,7 +1,11 @@
 //! The windows that are open, to bring one forward rather than start a second
 //! copy of an app. KWin lists them with its Plasma protocol, COSMIC with the
-//! foreign toplevel list plus its own info and management protocols. Its own
-//! event queue, like activation.rs: wayapp doesn't speak these.
+//! foreign toplevel list plus its own info and management protocols, and the
+//! rest (niri, Hyprland, sway, labwc) with wlroots' foreign toplevel
+//! management. One of them, in that order: niri also offers the foreign
+//! toplevel list, which alone can't activate anything, so the list is only
+//! taken along with COSMIC's protocols. Its own event queue, like
+//! activation.rs: wayapp doesn't speak these.
 
 use cosmic_protocols::toplevel_info::v1::client::zcosmic_toplevel_handle_v1;
 use cosmic_protocols::toplevel_info::v1::client::zcosmic_toplevel_handle_v1::ZcosmicToplevelHandleV1;
@@ -14,6 +18,7 @@ use wayland_client::Connection;
 use wayland_client::Dispatch;
 use wayland_client::EventQueue;
 use wayland_client::Proxy;
+use wayland_client::protocol::wl_registry::WlRegistry;
 use wayland_client::QueueHandle;
 use wayland_client::backend::ObjectId;
 use wayland_client::event_created_child;
@@ -28,17 +33,23 @@ use wayland_protocols_plasma::plasma_window_management::client::org_kde_plasma_w
 use wayland_protocols_plasma::plasma_window_management::client::org_kde_plasma_window::OrgKdePlasmaWindow;
 use wayland_protocols_plasma::plasma_window_management::client::org_kde_plasma_window_management;
 use wayland_protocols_plasma::plasma_window_management::client::org_kde_plasma_window_management::OrgKdePlasmaWindowManagement;
+use wayland_protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_handle_v1;
+use wayland_protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_handle_v1::ZwlrForeignToplevelHandleV1;
+use wayland_protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_manager_v1;
+use wayland_protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1;
 
 const ACTIVE: u32 = 0x1;
 const MINIMIZED: u32 = 0x2;
 const SKIP_TASKBAR: u32 = 0x1000;
-/// zcosmic_toplevel_handle_v1's activated state.
-const COSMIC_ACTIVATED: u32 = 2;
+/// The activated state, in zcosmic_toplevel_handle_v1's states as in
+/// zwlr_foreign_toplevel_handle_v1's.
+const ACTIVATED: u32 = 2;
 
 enum Window {
     Plasma(OrgKdePlasmaWindow),
     /// COSMIC's handle for the listed window, to activate it.
     Cosmic(Option<ZcosmicToplevelHandleV1>),
+    Wlr(ZwlrForeignToplevelHandleV1),
 }
 
 struct Open {
@@ -60,13 +71,24 @@ struct Cosmic {
     list: Option<ExtForeignToplevelListV1>,
     info: Option<ZcosmicToplevelInfoV1>,
     manager: Option<ZcosmicToplevelManagerV1>,
-    seat: Option<WlSeat>,
+}
+
+/// A global the compositor offers: its name, interface and version.
+struct Global {
+    name: u32,
+    interface: String,
+    version: u32,
 }
 
 #[derive(Default)]
 struct State {
+    /// Everything offered, gathered before choosing which to bind.
+    globals: Vec<Global>,
     plasma: Option<OrgKdePlasmaWindowManagement>,
     cosmic: Cosmic,
+    wlr: Option<ZwlrForeignToplevelManagerV1>,
+    /// Who activates: COSMIC's and wlroots' activation asks for the seat.
+    seat: Option<WlSeat>,
     /// By the id of the Plasma window, or of the foreign toplevel handle.
     windows: HashMap<ObjectId, Open>,
     clock: u64,
@@ -92,17 +114,16 @@ impl Windows {
     pub fn new(conn: &Connection) -> Self {
         let mut queue = conn.new_event_queue();
         let mut state = State::default();
-        let _registry = conn.display().get_registry(&queue.handle(), ());
-        // The globals, the windows they list, then COSMIC's states for those.
-        for _ in 0..3 {
-            if let Err(e) = queue.roundtrip(&mut state) {
-                log::warn!("no list of windows: {e}");
-            }
-        }
-        let cosmic = &state.cosmic;
-        let cosmic = cosmic.list.is_some() && cosmic.info.is_some() && cosmic.manager.is_some() && cosmic.seat.is_some();
-        if state.plasma.is_none() && !cosmic {
-            log::warn!("the compositor doesn't list windows: apps always start anew");
+        let registry = conn.display().get_registry(&queue.handle(), ());
+        // The globals, then the protocol chosen among them, the windows it
+        // lists, and COSMIC's states for those.
+        roundtrip(&mut queue, &mut state);
+        let backend = state.bind(&registry, &queue.handle());
+        roundtrip(&mut queue, &mut state);
+        roundtrip(&mut queue, &mut state);
+        match backend {
+            Some(backend) => log::debug!("windows listed by {backend}"),
+            None => log::warn!("the compositor doesn't list windows: apps always start anew"),
         }
         Self { queue, state }
     }
@@ -126,14 +147,61 @@ impl Windows {
         match &open.window {
             Window::Plasma(window) => window.set_state(ACTIVE | MINIMIZED, ACTIVE),
             Window::Cosmic(handle) => {
-                let cosmic = &self.state.cosmic;
-                let (Some(handle), Some(manager), Some(seat)) = (handle, &cosmic.manager, &cosmic.seat) else {
+                let (Some(handle), Some(manager), Some(seat)) = (handle, &self.state.cosmic.manager, &self.state.seat) else {
                     return false;
                 };
                 manager.activate(handle, seat);
             }
+            // Unminimizes it too, and goes to its workspace.
+            Window::Wlr(handle) => {
+                let Some(seat) = &self.state.seat else { return false };
+                handle.activate(seat);
+            }
         }
         true
+    }
+}
+
+impl State {
+    /// Binds the first protocol that can both list and activate windows:
+    /// Plasma's, COSMIC's, then wlroots'. Returns which.
+    fn bind(&mut self, registry: &WlRegistry, queue: &QueueHandle<Self>) -> Option<&'static str> {
+        let found = |interface: &wayland_client::backend::protocol::Interface, since: u32| {
+            self.globals
+                .iter()
+                .find(|g| g.interface == interface.name && g.version >= since)
+                .map(|g| (g.name, g.version.min(interface.version)))
+        };
+        let plasma = found(OrgKdePlasmaWindowManagement::interface(), 1);
+        let list = found(ExtForeignToplevelListV1::interface(), 1);
+        // From 2 on, it describes the list's windows rather than its own.
+        let info = found(ZcosmicToplevelInfoV1::interface(), 2);
+        let cosmic_manager = found(ZcosmicToplevelManagerV1::interface(), 1);
+        let wlr = found(ZwlrForeignToplevelManagerV1::interface(), 1);
+        let seat = found(WlSeat::interface(), 1).map(|(name, _)| (name, 1));
+        if let Some((name, version)) = plasma {
+            self.plasma = Some(registry.bind(name, version, queue, ()));
+            return Some("Plasma");
+        }
+        let (seat_name, seat_version) = seat?;
+        if let (Some(list), Some(info), Some(manager)) = (list, info, cosmic_manager) {
+            // The info first: the list's windows are paired with it as they come.
+            self.cosmic.info = Some(registry.bind(info.0, info.1, queue, ()));
+            self.cosmic.manager = Some(registry.bind(manager.0, 1, queue, ()));
+            self.cosmic.list = Some(registry.bind(list.0, 1, queue, ()));
+        } else if let Some((name, version)) = wlr {
+            self.wlr = Some(registry.bind(name, version, queue, ()));
+        } else {
+            return None;
+        }
+        self.seat = Some(registry.bind(seat_name, seat_version, queue, ()));
+        Some(if self.wlr.is_some() { "wlroots' foreign toplevel management" } else { "COSMIC" })
+    }
+}
+
+fn roundtrip(queue: &mut EventQueue<State>, state: &mut State) {
+    if let Err(e) = queue.roundtrip(state) {
+        log::warn!("no list of windows: {e}");
     }
 }
 
@@ -141,42 +209,22 @@ fn matches(app_id: &str, names: &[String]) -> bool {
     !app_id.is_empty() && names.iter().any(|name| name.eq_ignore_ascii_case(app_id))
 }
 
-/// The states of a COSMIC window, an array of native-endian u32.
-fn cosmic_states(bytes: &[u8]) -> impl Iterator<Item = u32> + '_ {
+/// The states of a COSMIC or wlroots window, an array of native-endian u32.
+fn states(bytes: &[u8]) -> impl Iterator<Item = u32> + '_ {
     bytes.as_chunks::<4>().0.iter().map(|b| u32::from_ne_bytes(*b))
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for State {
     fn event(
         state: &mut Self,
-        registry: &wl_registry::WlRegistry,
+        _: &wl_registry::WlRegistry,
         event: wl_registry::Event,
         _: &(),
         _: &Connection,
-        queue: &QueueHandle<Self>,
+        _: &QueueHandle<Self>,
     ) {
-        let wl_registry::Event::Global { name, interface, version } = event else { return };
-        let cosmic = &mut state.cosmic;
-        match interface.as_str() {
-            i if i == OrgKdePlasmaWindowManagement::interface().name => {
-                let version = version.min(OrgKdePlasmaWindowManagement::interface().version);
-                state.plasma = Some(registry.bind(name, version, queue, ()));
-            }
-            i if i == ExtForeignToplevelListV1::interface().name => {
-                cosmic.list = Some(registry.bind(name, 1, queue, ()));
-            }
-            // From 2 on, it describes the list's windows rather than its own.
-            i if i == ZcosmicToplevelInfoV1::interface().name && version >= 2 => {
-                let version = version.min(ZcosmicToplevelInfoV1::interface().version);
-                cosmic.info = Some(registry.bind(name, version, queue, ()));
-            }
-            i if i == ZcosmicToplevelManagerV1::interface().name => {
-                cosmic.manager = Some(registry.bind(name, 1, queue, ()));
-            }
-            i if i == WlSeat::interface().name && cosmic.seat.is_none() => {
-                cosmic.seat = Some(registry.bind(name, 1, queue, ()));
-            }
-            _ => {}
+        if let wl_registry::Event::Global { name, interface, version } = event {
+            state.globals.push(Global { name, interface, version });
         }
     }
 }
@@ -284,7 +332,7 @@ impl Dispatch<ZcosmicToplevelHandleV1, ObjectId> for State {
         _: &QueueHandle<Self>,
     ) {
         if let zcosmic_toplevel_handle_v1::Event::State { state: states } = event {
-            state.active(toplevel, cosmic_states(&states).any(|s| s == COSMIC_ACTIVATED));
+            state.active(toplevel, self::states(&states).any(|s| s == ACTIVATED));
         }
     }
 }
@@ -302,6 +350,52 @@ impl Dispatch<ZcosmicToplevelManagerV1, ()> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+    }
+}
+
+impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &ZwlrForeignToplevelManagerV1,
+        event: zwlr_foreign_toplevel_manager_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwlr_foreign_toplevel_manager_v1::Event::Toplevel { toplevel } = event {
+            state.windows.insert(toplevel.id(), Open::new(Window::Wlr(toplevel)));
+        }
+    }
+
+    event_created_child!(State, ZwlrForeignToplevelManagerV1, [
+        zwlr_foreign_toplevel_manager_v1::EVT_TOPLEVEL_OPCODE => (ZwlrForeignToplevelHandleV1, ()),
+    ]);
+}
+
+impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        toplevel: &ZwlrForeignToplevelHandleV1,
+        event: zwlr_foreign_toplevel_handle_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwlr_foreign_toplevel_handle_v1::Event::AppId { app_id } => {
+                if let Some(open) = state.windows.get_mut(&toplevel.id()) {
+                    open.app_id = app_id;
+                }
+            }
+            zwlr_foreign_toplevel_handle_v1::Event::State { state: states } => {
+                state.active(&toplevel.id(), self::states(&states).any(|s| s == ACTIVATED));
+            }
+            zwlr_foreign_toplevel_handle_v1::Event::Closed => {
+                state.windows.remove(&toplevel.id());
+                toplevel.destroy();
+            }
+            _ => {}
+        }
     }
 }
 
@@ -324,8 +418,8 @@ mod tests {
     }
 
     #[test]
-    fn cosmic_states_are_read_as_u32s() {
-        let bytes: Vec<u8> = [0u32, COSMIC_ACTIVATED].iter().flat_map(|s| s.to_ne_bytes()).collect();
-        assert_eq!(cosmic_states(&bytes).collect::<Vec<_>>(), [0, COSMIC_ACTIVATED]);
+    fn states_are_read_as_u32s() {
+        let bytes: Vec<u8> = [0u32, ACTIVATED].iter().flat_map(|s| s.to_ne_bytes()).collect();
+        assert_eq!(states(&bytes).collect::<Vec<_>>(), [0, ACTIVATED]);
     }
 }

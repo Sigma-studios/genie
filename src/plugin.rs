@@ -5,6 +5,7 @@
 //! Everything else is a command: `/` lists them, `/maps paris` runs one.
 
 use crate::Event;
+use crate::launch::Place;
 use crate::matcher;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -34,8 +35,12 @@ pub struct Preview {
 pub enum Effect {
     /// Start a program, in its own scope. `id` names that scope.
     Spawn { argv: Vec<String>, cwd: Option<PathBuf>, id: String },
-    /// An app: its window if it has one under these names, or else it starts.
+    /// An app: its window if it has one under these names, or else it starts
+    /// on a screen of its own.
     Focus { names: Vec<String>, argv: Vec<String>, cwd: Option<PathBuf>, id: String },
+    /// A new window of an app, whether or not it has one: put where `place`
+    /// says, if launch.toml says how.
+    NewWindow { argv: Vec<String>, cwd: Option<PathBuf>, id: String, place: Place },
     /// A file, folder or URL, in whatever handles it.
     Open(String),
     Copy(String),
@@ -75,7 +80,8 @@ pub struct Item {
     pub subtitle: String,
     pub icon: Icon,
     pub preview: Option<Preview>,
-    /// Enter runs the first action. Holding Alt lists them all.
+    /// Enter runs the first action, Alt+Enter the second, Shift+Enter the one
+    /// called "new" (launcher.rs). Holding Alt lists them all.
     pub actions: Vec<Action>,
     /// What Tab puts in the input.
     pub completion: Option<String>,

@@ -384,7 +384,8 @@ impl Launcher {
         if pressed(Modifiers::NONE, Key::Escape) {
             requests.push(Request::Hide);
         }
-        // Alt+Enter runs the second action, like Alt+click: New window, for an app.
+        // Alt+Enter runs the second action, like Alt+click: New window beside,
+        // for an app.
         // Alt+Up or Alt+Down opens the whole list, starting on that same action.
         let actions = self.items.get(self.selected).map_or(0, |i| i.actions.len());
         let down = pressed(Modifiers::ALT, Key::ArrowDown);
@@ -399,6 +400,13 @@ impl Launcher {
         }
         if pressed(Modifiers::ALT, Key::Enter) {
             let action = if self.actions_open { self.action } else { second_action(actions) };
+            self.activate(action, requests);
+        }
+        // Shift+Enter, like Shift+click, runs the action called "new": for an
+        // app, a new window on a screen of its own. Before plain Enter, which
+        // matches with Shift held too.
+        if pressed(Modifiers::SHIFT, Key::Enter) {
+            let action = self.items.get(self.selected).map_or(0, |i| new_action(&i.actions));
             self.activate(action, requests);
         }
         if pressed(Modifiers::NONE, Key::Enter) {
@@ -605,6 +613,7 @@ impl Launcher {
         let mut clicked = None;
         let mut hovered = None;
         let ppp = ui.ctx().pixels_per_point();
+        let shift = ui.ctx().input(|i| i.modifiers.shift);
         let scrolled = egui::ScrollArea::vertical()
             .max_height(height)
             .auto_shrink([false, true])
@@ -643,8 +652,13 @@ impl Launcher {
                     let width = rect.right() - ROW_PADDING - left;
                     let title = galley(ui, &item.title, TITLE_FONT, TEXT, width);
                     // Holding Alt: what Alt+Enter would do, in place of the usual text.
-                    let hint = (alt && selected && item.actions.len() > 1)
-                        .then(|| format!("Alt+Enter: {}  ·  Alt+Down: all actions", item.actions[second_action(item.actions.len())].label));
+                    let hint = (alt && selected && item.actions.len() > 1).then(|| {
+                        let second = &item.actions[second_action(item.actions.len())].label;
+                        match item.actions.iter().find(|a| a.id == NEW) {
+                            Some(new) => format!("Alt+Enter: {second}  ·  Shift+Enter: {}  ·  Alt+Down: all actions", new.label),
+                            None => format!("Alt+Enter: {second}  ·  Alt+Down: all actions"),
+                        }
+                    });
                     let subtitle = hint.as_deref().unwrap_or(&item.subtitle);
                     if subtitle.is_empty() {
                         ui.painter().galley(egui::pos2(left, rect.center().y - title.size().y / 2.0), title, TEXT);
@@ -671,8 +685,15 @@ impl Launcher {
         }
         if let Some(index) = clicked {
             self.select(index);
-            let actions = self.items[index].actions.len();
-            self.activate(if alt { second_action(actions) } else { 0 }, requests);
+            let actions = &self.items[index].actions;
+            let action = if alt {
+                second_action(actions.len())
+            } else if shift {
+                new_action(actions)
+            } else {
+                0
+            };
+            self.activate(action, requests);
         }
         hovered
     }
@@ -725,6 +746,14 @@ fn second_action(actions: usize) -> usize {
     if actions > 1 { 1 } else { 0 }
 }
 
+/// Shift's action, by its id: an app's new window on a screen of its own.
+const NEW: &str = "new";
+
+/// What Shift runs: the action called "new", or the first, as Enter.
+fn new_action(actions: &[Action]) -> usize {
+    actions.iter().position(|a| a.id == NEW).unwrap_or(0)
+}
+
 /// By tier, then best first.
 fn sort(items: &mut [Item]) {
     items.sort_by(|a, b| a.tier.cmp(&b.tier).then(b.score.total_cmp(&a.score)));
@@ -752,6 +781,7 @@ pub fn fonts(ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plugin::Effect;
     use crate::plugin::Plugin;
     use crate::plugin::Query;
     use std::sync::Arc;
@@ -845,6 +875,14 @@ mod tests {
         asking(&mut launcher);
         launcher.reset();
         assert!(launcher.confirming.is_none());
+    }
+
+    #[test]
+    fn shift_runs_the_new_action_or_else_the_first() {
+        let action = |id: &str| Action::new(id, id, Effect::Copy(String::new()));
+        assert_eq!(new_action(&[action("launch"), action("beside"), action("new")]), 2);
+        assert_eq!(new_action(&[action("open"), action("copy")]), 0);
+        assert_eq!(new_action(&[]), 0);
     }
 
     #[test]

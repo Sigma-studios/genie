@@ -1,9 +1,12 @@
 //! Desktop entries. Read at startup and again whenever the launcher shows, so
 //! a rebuild's new apps are there without restarting. Enter brings an app's
-//! window forward if it has one, and Alt offers a new window.
+//! window forward if it has one, or starts it on a screen of its own;
+//! Alt+Enter opens a new window beside the one in front, Shift+Enter one on a
+//! screen of its own (launch.rs places them).
 
 use crate::config;
 use crate::launch;
+use crate::launch::Place;
 use crate::matcher;
 use crate::plugin::Action;
 use crate::plugin::Effect;
@@ -76,7 +79,7 @@ impl Plugin for Apps {
             let icon = app.icon.as_ref().map_or_else(|| Icon::Theme("application-x-executable".into()), |i| {
                 if i.starts_with('/') { Icon::File(i.into()) } else { Icon::Theme(i.clone()) }
             });
-            let spawn = |argv: &Vec<String>| Effect::Spawn { argv: argv.clone(), cwd: app.cwd.clone(), id: app.id.clone() };
+            let new = |argv: &Vec<String>, place| Effect::NewWindow { argv: argv.clone(), cwd: app.cwd.clone(), id: app.id.clone(), place };
             let mut item = Item::new(&app.id, title, subtitle, icon)
                 .action(Action::new("launch", "Open", Effect::Focus {
                     names: app.window_names(),
@@ -84,11 +87,13 @@ impl Plugin for Apps {
                     cwd: app.cwd.clone(),
                     id: app.id.clone(),
                 }))
-                .action(Action::new("new", "New window", spawn(&app.argv)))
+                // Second, for Alt; "new" is Shift's (launcher.rs).
+                .action(Action::new("beside", "New window beside", new(&app.argv, Place::Beside)))
+                .action(Action::new("new", "New window", new(&app.argv, Place::Screen)))
                 .completion(title.clone())
                 .score(score);
             for (name, argv) in &app.actions {
-                item = item.action(Action::new(name, name, spawn(argv)));
+                item = item.action(Action::new(name, name, new(argv, Place::Screen)));
             }
             Some(item)
         });

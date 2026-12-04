@@ -76,6 +76,31 @@ struct CustomCommands {
     command: Vec<CustomCommand>,
 }
 
+/// ~/.config/genie/launch.toml: what goes before an app's command to place its
+/// new window, for a compositor that can be told (niri-place on niri). Each is
+/// an argv prefix; none, the app starts as it is. Apart from config.toml, as
+/// commands.toml is, so that it can be generated.
+#[derive(Deserialize, Default, Debug, PartialEq)]
+#[serde(default)]
+pub struct Launch {
+    /// On a screen of its own: Enter on an app with no window, and Shift+Enter.
+    pub screen: Vec<String>,
+    /// Beside the window in front: Alt+Enter.
+    pub beside: Vec<String>,
+}
+
+/// Read at every launch, not once: a rebuild changes it, and it's small.
+pub fn load_launch() -> Launch {
+    let path = config_home().join("genie/launch.toml");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Launch::default();
+    };
+    toml::from_str(&text).unwrap_or_else(|e| {
+        log::warn!("{}: {e}", path.display());
+        Launch::default()
+    })
+}
+
 /// ~/.config/genie/commands.toml, apart from config.toml so that one can be
 /// generated while the other stays yours to edit.
 pub fn load_commands() -> Vec<CustomCommand> {
@@ -138,6 +163,14 @@ fn xdg_dir(variable: &str, fallback: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_parses_either_key_alone() {
+        let launch = toml::from_str::<Launch>(r#"beside = ["niri-place", "beside", "--"]"#).unwrap();
+        assert_eq!(launch.beside, ["niri-place", "beside", "--"]);
+        assert!(launch.screen.is_empty());
+        assert_eq!(toml::from_str::<Launch>("").unwrap(), Launch::default());
+    }
 
     #[test]
     fn custom_commands_parse_with_and_without_a_shortcut() {

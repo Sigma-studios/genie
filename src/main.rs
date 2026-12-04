@@ -715,8 +715,11 @@ impl Daemon {
             Effect::Spawn { argv, cwd, id } => launch::spawn(&argv, cwd.as_deref(), &id, token.as_deref()),
             Effect::Focus { names, argv, cwd, id } => {
                 if !self.windows.focus(&names) {
-                    launch::spawn(&argv, cwd.as_deref(), &id, token.as_deref());
+                    launch::spawn(&launch::placed(launch::Place::Screen, &argv), cwd.as_deref(), &id, token.as_deref());
                 }
+            }
+            Effect::NewWindow { argv, cwd, id, place } => {
+                launch::spawn(&launch::placed(place, &argv), cwd.as_deref(), &id, token.as_deref());
             }
             Effect::Open(target) => launch::open(&target, token.as_deref()),
             Effect::Copy(text) => self.app.clipboard.store(text),

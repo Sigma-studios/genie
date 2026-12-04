@@ -22,8 +22,10 @@ what's in there, and Tab goes one level down. Everything else is a command:
 | `/ecosia` (`/ec`), `/maps`, `/youtube` (`/yt`), `/github` (`/gh`), `/amazon`… | Web searches |
 
 Enter or a click runs a result, and an app that's open comes forward rather than starting
-again. Alt+Enter or Alt+click runs its second action: New window, for an app. Alt+Down lists
-them all. Tab, or Right at the end of the input, completes: `/a` Right gives `/amazon `. Up on the first result walks back through past queries. Five results show, with how many more under them: going down past the fifth shows
+again: on KDE, COSMIC, and compositors with wlroots' foreign toplevel management (niri,
+Hyprland, sway, labwc). Alt+Enter or Alt+click runs its second action: New window beside,
+for an app. Shift+Enter or Shift+click runs the one called "new": New window, on a screen
+of its own. Alt+Down lists them all. Tab, or Right at the end of the input, completes: `/a` Right gives `/amazon `. Up on the first result walks back through past queries. Five results show, with how many more under them: going down past the fifth shows
 twelve, and past those the list scrolls. Escape or
 clicking elsewhere hides.
 
@@ -86,6 +88,14 @@ bind `shortcut`: it's shown beside the command, for a key you've bound elsewhere
     icon = "document-save"
     command = ["gsr-replay"]
     arguments = true
+
+`~/.config/genie/launch.toml`, also optional, says where an app's new window goes, for a
+compositor that can be told: each key is a command put before the app's own, inside its
+scope. `screen` is for Enter on an app with no window and for Shift+Enter, `beside` for
+Alt+Enter. Without it, or without a key, apps start as they are. Read at every launch.
+
+    screen = ["niri-place", "screen", "--"]
+    beside = ["niri-place", "beside", "--"]
 
 `/spotify` controls the player as is. Searching and `/queue` need an app from
 [Spotify's dashboard](https://developer.spotify.com/dashboard) whose redirect URI is
