@@ -131,6 +131,9 @@ pub struct Launcher {
     expanded: bool,
     /// How many are below the last row in sight.
     more: usize,
+    /// Since when Shift has been held, and the input then: its hint shows
+    /// once it's held a moment with nothing typed, not for every capital.
+    shift_held: Option<(std::time::Instant, String)>,
     pub runner: Runner,
     pub history: History,
 }
@@ -159,6 +162,7 @@ impl Launcher {
             card: None,
             expanded: false,
             more: 0,
+            shift_held: None,
             runner,
             history,
         }
@@ -478,6 +482,7 @@ impl Launcher {
         let mut requests = Vec::new();
         self.keys(&ctx, &mut requests);
         let alt = ctx.input(|i| i.modifiers.alt);
+        let shift = self.shift_hint(&ctx);
         if !alt {
             self.actions_open = false;
             self.action = 0;
@@ -505,7 +510,7 @@ impl Launcher {
                 if self.actions_open {
                     self.draw_actions(ui, &mut requests);
                 } else {
-                    hovered_row = self.draw_rows(ui, icons, previews, alt, &mut requests);
+                    hovered_row = self.draw_rows(ui, icons, previews, alt, shift, &mut requests);
                 }
             }
         });
@@ -614,7 +619,27 @@ impl Launcher {
     }
 
     /// Returns the row under the pointer.
-    fn draw_rows(&mut self, ui: &mut egui::Ui, icons: &mut Icons, previews: &mut Previews, alt: bool, requests: &mut Vec<Request>) -> Option<usize> {
+    /// Whether Shift's hint shows: Shift held for SHIFT_HINT_DELAY, the input
+    /// unchanged since it went down.
+    fn shift_hint(&mut self, ctx: &egui::Context) -> bool {
+        if !ctx.input(|i| i.modifiers.shift) {
+            self.shift_held = None;
+            return false;
+        }
+        let now = std::time::Instant::now();
+        match &self.shift_held {
+            Some((_, input)) if *input == self.input => {}
+            _ => self.shift_held = Some((now, self.input.clone())),
+        }
+        let held = now - self.shift_held.as_ref().unwrap().0;
+        if held < SHIFT_HINT_DELAY {
+            ctx.request_repaint_after(SHIFT_HINT_DELAY - held);
+            return false;
+        }
+        true
+    }
+
+    fn draw_rows(&mut self, ui: &mut egui::Ui, icons: &mut Icons, previews: &mut Previews, alt: bool, shift_hint: bool, requests: &mut Vec<Request>) -> Option<usize> {
         let height = rows_height(self.visible_rows());
         let scroll_to = std::mem::take(&mut self.scroll_to_selected);
         let mut clicked = None;
@@ -659,7 +684,17 @@ impl Launcher {
                     let width = rect.right() - ROW_PADDING - left;
                     let title = galley(ui, &item.title, TITLE_FONT, TEXT, width);
                     // Holding Alt: what Alt+Enter would do, in place of the usual text.
-                    let hint = (alt && selected && item.actions.len() > 1).then(|| {
+                    // Shift and Alt: Shift+Alt+Enter's. Shift alone, held a moment:
+                    // Shift+Enter's.
+                    let both = (alt && shift && selected)
+                        .then(|| item.actions.iter().find(|a| a.id == NEW_BESIDE))
+                        .flatten()
+                        .map(|a| format!("Shift+Alt+Enter: {}", a.label));
+                    let shifted = (!alt && shift_hint && selected)
+                        .then(|| item.actions.iter().find(|a| a.id == NEW))
+                        .flatten()
+                        .map(|a| format!("Shift+Enter: {}", a.label));
+                    let hint = both.or(shifted).or_else(|| (alt && selected && item.actions.len() > 1).then(|| {
                         let second = &item.actions[second_action(item.actions.len())].label;
                         let mut hint = format!("Alt+Enter: {second}");
                         if let Some(both) = item.actions.iter().find(|a| a.id == NEW_BESIDE) {
@@ -669,7 +704,7 @@ impl Launcher {
                             hint += &format!("  ·  Shift+Enter: {}", new.label);
                         }
                         hint + "  ·  Alt+Down: all actions"
-                    });
+                    }));
                     let subtitle = hint.as_deref().unwrap_or(&item.subtitle);
                     if subtitle.is_empty() {
                         ui.painter().galley(egui::pos2(left, rect.center().y - title.size().y / 2.0), title, TEXT);
@@ -766,6 +801,9 @@ const NEW: &str = "new";
 fn new_action(actions: &[Action]) -> usize {
     actions.iter().position(|a| a.id == NEW).unwrap_or(0)
 }
+
+/// How long Shift is held before its hint shows: typing a capital is quicker.
+const SHIFT_HINT_DELAY: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// Shift+Alt's action, by its id: an app's new window beside the one in front.
 const NEW_BESIDE: &str = "new-beside";

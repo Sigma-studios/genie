@@ -26,7 +26,10 @@ again: on KDE, COSMIC, and compositors with wlroots' foreign toplevel management
 Hyprland, sway, labwc). Alt+Enter or Alt+click runs its second action: for an app, its
 window moved beside the one in front (started there if it has none). Shift+Alt+Enter or
 Shift+Alt+click runs the one called "new-beside": a new window beside the one in front.
-Shift+Enter or Shift+click runs the one called "new": New window, on a screen of its own. Alt+Down lists them all. Tab, or Right at the end of the input, completes: `/a` Right gives `/amazon `. Up on the first result walks back through past queries. Five results show, with how many more under them: going down past the fifth shows
+Shift+Enter or Shift+click runs the one called "new": New window, on a screen of its own.
+Holding Alt shows what Alt+Enter does in the selected row, Shift and Alt what
+Shift+Alt+Enter does, and Shift alone, after a moment with nothing typed, what
+Shift+Enter does. Alt+Down lists them all. Tab, or Right at the end of the input, completes: `/a` Right gives `/amazon `. Up on the first result walks back through past queries. Five results show, with how many more under them: going down past the fifth shows
 twelve, and past those the list scrolls. Escape or
 clicking elsewhere hides.
 
