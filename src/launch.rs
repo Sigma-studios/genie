@@ -41,6 +41,22 @@ pub fn placed(place: Place, argv: &[String]) -> Vec<String> {
     prefixed(prefix, argv, on_path)
 }
 
+/// What moves an app's open window beside the one in front, or starts it
+/// there (launch.toml's bring), with the window's names and the app's
+/// command. `None` without one: then Génie brings the window forward itself.
+pub fn bring(names: &[String], argv: &[String]) -> Option<Vec<String>> {
+    brought(&config::load_launch().bring, names, argv, on_path)
+}
+
+fn brought(prefix: &[String], names: &[String], argv: &[String], exists: impl Fn(&str) -> bool) -> Option<Vec<String>> {
+    let program = prefix.first()?;
+    if !exists(program) {
+        log::warn!("{program} isn't on PATH: bringing {names:?} forward where it is");
+        return None;
+    }
+    Some(prefix.iter().cloned().chain([names.join(","), "--".into()]).chain(argv.iter().cloned()).collect())
+}
+
 /// A prefix whose program isn't there would start nothing at all: then the
 /// app starts as it is, unplaced.
 fn prefixed(prefix: &[String], argv: &[String], exists: impl Fn(&str) -> bool) -> Vec<String> {
@@ -128,6 +144,16 @@ mod tests {
         assert_eq!(prefixed(&prefix, &argv, |_| false), argv);
         assert_eq!(prefixed(&[], &argv, |_| false), argv);
     }
+    #[test]
+    fn bring_gets_the_names_then_the_command() {
+        let argv = ["vivaldi".to_string()];
+        let names = ["vivaldi-stable".to_string(), "Vivaldi".to_string()];
+        let prefix = ["niri-place", "bring"].map(String::from);
+        assert_eq!(brought(&prefix, &names, &argv, |_| true).unwrap(), ["niri-place", "bring", "vivaldi-stable,Vivaldi", "--", "vivaldi"]);
+        assert_eq!(brought(&prefix, &names, &argv, |_| false), None);
+        assert_eq!(brought(&[], &names, &argv, |_| true), None);
+    }
+
 
     #[test]
     fn unit_names_stay_valid() {

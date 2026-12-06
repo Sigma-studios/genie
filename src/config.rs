@@ -85,8 +85,12 @@ struct CustomCommands {
 pub struct Launch {
     /// On a screen of its own: Enter on an app with no window, and Shift+Enter.
     pub screen: Vec<String>,
-    /// Beside the window in front: Alt+Enter.
+    /// A new window beside the window in front: Shift+Alt+Enter.
     pub beside: Vec<String>,
+    /// An app's open window, moved beside the window in front: Alt+Enter.
+    /// Given its window names, comma-separated, then `--` and the app's
+    /// command, to start it beside when it has no window.
+    pub bring: Vec<String>,
 }
 
 /// Read at every launch, not once: a rebuild changes it, and it's small.

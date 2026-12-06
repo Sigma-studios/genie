@@ -1,8 +1,9 @@
 //! Desktop entries. Read at startup and again whenever the launcher shows, so
 //! a rebuild's new apps are there without restarting. Enter brings an app's
 //! window forward if it has one, or starts it on a screen of its own;
-//! Alt+Enter opens a new window beside the one in front, Shift+Enter one on a
-//! screen of its own (launch.rs places them).
+//! Alt+Enter moves its window beside the one in front (or starts it there),
+//! Shift+Alt+Enter opens a new window there, Shift+Enter one on a screen of
+//! its own (launch.rs places them).
 
 use crate::config;
 use crate::launch;
@@ -87,8 +88,15 @@ impl Plugin for Apps {
                     cwd: app.cwd.clone(),
                     id: app.id.clone(),
                 }))
-                // Second, for Alt; "new" is Shift's (launcher.rs).
-                .action(Action::new("beside", "New window beside", new(&app.argv, Place::Beside)))
+                // Second, for Alt; "new-beside" is Shift+Alt's, "new" Shift's
+                // (launcher.rs).
+                .action(Action::new("beside", "Beside this one", Effect::Bring {
+                    names: app.window_names(),
+                    argv: app.argv.clone(),
+                    cwd: app.cwd.clone(),
+                    id: app.id.clone(),
+                }))
+                .action(Action::new("new-beside", "New window beside", new(&app.argv, Place::Beside)))
                 .action(Action::new("new", "New window", new(&app.argv, Place::Screen)))
                 .completion(title.clone())
                 .score(score);

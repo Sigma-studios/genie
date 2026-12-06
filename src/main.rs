@@ -718,6 +718,14 @@ impl Daemon {
                     launch::spawn(&launch::placed(launch::Place::Screen, &argv), cwd.as_deref(), &id, token.as_deref());
                 }
             }
+            Effect::Bring { names, argv, cwd, id } => match launch::bring(&names, &argv) {
+                Some(command) => launch::spawn(&command, cwd.as_deref(), &id, token.as_deref()),
+                None => {
+                    if !self.windows.focus(&names) {
+                        launch::spawn(&launch::placed(launch::Place::Beside, &argv), cwd.as_deref(), &id, token.as_deref());
+                    }
+                }
+            },
             Effect::NewWindow { argv, cwd, id, place } => {
                 launch::spawn(&launch::placed(place, &argv), cwd.as_deref(), &id, token.as_deref());
             }

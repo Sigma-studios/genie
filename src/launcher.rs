@@ -384,8 +384,8 @@ impl Launcher {
         if pressed(Modifiers::NONE, Key::Escape) {
             requests.push(Request::Hide);
         }
-        // Alt+Enter runs the second action, like Alt+click: New window beside,
-        // for an app.
+        // Alt+Enter runs the second action, like Alt+click: for an app, its
+        // window beside the one in front.
         // Alt+Up or Alt+Down opens the whole list, starting on that same action.
         let actions = self.items.get(self.selected).map_or(0, |i| i.actions.len());
         let down = pressed(Modifiers::ALT, Key::ArrowDown);
@@ -397,6 +397,13 @@ impl Launcher {
             self.action = (self.action + 1).min(actions.saturating_sub(1));
         } else if up {
             self.action = self.action.saturating_sub(1);
+        }
+        // Shift+Alt+Enter, like Shift+Alt+click, runs "new-beside": for an
+        // app, a new window beside the one in front. Before Alt+Enter and
+        // Shift+Enter, which match with both held too.
+        if pressed(Modifiers::ALT | Modifiers::SHIFT, Key::Enter) {
+            let action = self.items.get(self.selected).map_or(0, |i| new_beside_action(&i.actions));
+            self.activate(action, requests);
         }
         if pressed(Modifiers::ALT, Key::Enter) {
             let action = if self.actions_open { self.action } else { second_action(actions) };
@@ -654,10 +661,14 @@ impl Launcher {
                     // Holding Alt: what Alt+Enter would do, in place of the usual text.
                     let hint = (alt && selected && item.actions.len() > 1).then(|| {
                         let second = &item.actions[second_action(item.actions.len())].label;
-                        match item.actions.iter().find(|a| a.id == NEW) {
-                            Some(new) => format!("Alt+Enter: {second}  ·  Shift+Enter: {}  ·  Alt+Down: all actions", new.label),
-                            None => format!("Alt+Enter: {second}  ·  Alt+Down: all actions"),
+                        let mut hint = format!("Alt+Enter: {second}");
+                        if let Some(both) = item.actions.iter().find(|a| a.id == NEW_BESIDE) {
+                            hint += &format!("  ·  Shift+Alt+Enter: {}", both.label);
                         }
+                        if let Some(new) = item.actions.iter().find(|a| a.id == NEW) {
+                            hint += &format!("  ·  Shift+Enter: {}", new.label);
+                        }
+                        hint + "  ·  Alt+Down: all actions"
                     });
                     let subtitle = hint.as_deref().unwrap_or(&item.subtitle);
                     if subtitle.is_empty() {
@@ -686,7 +697,9 @@ impl Launcher {
         if let Some(index) = clicked {
             self.select(index);
             let actions = &self.items[index].actions;
-            let action = if alt {
+            let action = if alt && shift {
+                new_beside_action(actions)
+            } else if alt {
                 second_action(actions.len())
             } else if shift {
                 new_action(actions)
@@ -752,6 +765,14 @@ const NEW: &str = "new";
 /// What Shift runs: the action called "new", or the first, as Enter.
 fn new_action(actions: &[Action]) -> usize {
     actions.iter().position(|a| a.id == NEW).unwrap_or(0)
+}
+
+/// Shift+Alt's action, by its id: an app's new window beside the one in front.
+const NEW_BESIDE: &str = "new-beside";
+
+/// What Shift+Alt runs: the action called "new-beside", or Alt's.
+fn new_beside_action(actions: &[Action]) -> usize {
+    actions.iter().position(|a| a.id == NEW_BESIDE).unwrap_or_else(|| second_action(actions.len()))
 }
 
 /// By tier, then best first.
@@ -883,6 +904,14 @@ mod tests {
         assert_eq!(new_action(&[action("launch"), action("beside"), action("new")]), 2);
         assert_eq!(new_action(&[action("open"), action("copy")]), 0);
         assert_eq!(new_action(&[]), 0);
+    }
+
+    #[test]
+    fn shift_alt_runs_new_beside_or_else_alts() {
+        let action = |id: &str| Action::new(id, id, Effect::Copy(String::new()));
+        assert_eq!(new_beside_action(&[action("launch"), action("beside"), action("new-beside"), action("new")]), 2);
+        assert_eq!(new_beside_action(&[action("open"), action("copy")]), 1);
+        assert_eq!(new_beside_action(&[action("open")]), 0);
     }
 
     #[test]

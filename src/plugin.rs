@@ -38,6 +38,9 @@ pub enum Effect {
     /// An app: its window if it has one under these names, or else it starts
     /// on a screen of its own.
     Focus { names: Vec<String>, argv: Vec<String>, cwd: Option<PathBuf>, id: String },
+    /// An app's window, moved beside the one in front if it has one under
+    /// these names (launch.toml's bring), or else it starts there.
+    Bring { names: Vec<String>, argv: Vec<String>, cwd: Option<PathBuf>, id: String },
     /// A new window of an app, whether or not it has one: put where `place`
     /// says, if launch.toml says how.
     NewWindow { argv: Vec<String>, cwd: Option<PathBuf>, id: String, place: Place },

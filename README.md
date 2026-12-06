@@ -23,9 +23,10 @@ what's in there, and Tab goes one level down. Everything else is a command:
 
 Enter or a click runs a result, and an app that's open comes forward rather than starting
 again: on KDE, COSMIC, and compositors with wlroots' foreign toplevel management (niri,
-Hyprland, sway, labwc). Alt+Enter or Alt+click runs its second action: New window beside,
-for an app. Shift+Enter or Shift+click runs the one called "new": New window, on a screen
-of its own. Alt+Down lists them all. Tab, or Right at the end of the input, completes: `/a` Right gives `/amazon `. Up on the first result walks back through past queries. Five results show, with how many more under them: going down past the fifth shows
+Hyprland, sway, labwc). Alt+Enter or Alt+click runs its second action: for an app, its
+window moved beside the one in front (started there if it has none). Shift+Alt+Enter or
+Shift+Alt+click runs the one called "new-beside": a new window beside the one in front.
+Shift+Enter or Shift+click runs the one called "new": New window, on a screen of its own. Alt+Down lists them all. Tab, or Right at the end of the input, completes: `/a` Right gives `/amazon `. Up on the first result walks back through past queries. Five results show, with how many more under them: going down past the fifth shows
 twelve, and past those the list scrolls. Escape or
 clicking elsewhere hides.
 
@@ -92,10 +93,14 @@ bind `shortcut`: it's shown beside the command, for a key you've bound elsewhere
 `~/.config/genie/launch.toml`, also optional, says where an app's new window goes, for a
 compositor that can be told: each key is a command put before the app's own, inside its
 scope. `screen` is for Enter on an app with no window and for Shift+Enter, `beside` for
-Alt+Enter. Without it, or without a key, apps start as they are. Read at every launch.
+Shift+Alt+Enter. `bring` is for Alt+Enter: it gets the app's window names,
+comma-separated, then `--` and the app's command, and moves its open window beside the
+one in front, or starts it there. Without it, Alt+Enter brings the window forward where
+it is. Without the file, or without a key, apps start as they are. Read at every launch.
 
     screen = ["niri-place", "screen", "--"]
     beside = ["niri-place", "beside", "--"]
+    bring = ["niri-place", "bring"]
 
 `/spotify` controls the player as is. Searching and `/queue` need an app from
 [Spotify's dashboard](https://developer.spotify.com/dashboard) whose redirect URI is
