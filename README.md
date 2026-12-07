@@ -99,11 +99,14 @@ scope. `screen` is for Enter on an app with no window and for Shift+Enter, `besi
 Shift+Alt+Enter. `bring` is for Alt+Enter: it gets the app's window names,
 comma-separated, then `--` and the app's command, and moves its open window beside the
 one in front, or starts it there. Without it, Alt+Enter brings the window forward where
-it is. Without the file, or without a key, apps start as they are. Read at every launch.
+it is. `front` is for Enter on an app with a window, given the same: it brings
+the window to the screen in front (niri-place swaps the two monitors' screens when it's
+on the other one). Without it, Enter brings the window forward where it is. Without the file, or without a key, apps start as they are. Read at every launch.
 
     screen = ["niri-place", "screen", "--"]
     beside = ["niri-place", "beside", "--"]
     bring = ["niri-place", "bring"]
+    front = ["niri-place", "front"]
 
 `/spotify` controls the player as is. Searching and `/queue` need an app from
 [Spotify's dashboard](https://developer.spotify.com/dashboard) whose redirect URI is

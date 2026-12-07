@@ -714,7 +714,10 @@ impl Daemon {
         match action.effect {
             Effect::Spawn { argv, cwd, id } => launch::spawn(&argv, cwd.as_deref(), &id, token.as_deref()),
             Effect::Focus { names, argv, cwd, id } => {
-                if !self.windows.focus(&names) {
+                let front = if self.windows.has(&names) { launch::front(&names, &argv) } else { None };
+                if let Some(command) = front {
+                    launch::spawn(&command, cwd.as_deref(), &id, token.as_deref());
+                } else if !self.windows.focus(&names) {
                     launch::spawn(&launch::placed(launch::Place::Screen, &argv), cwd.as_deref(), &id, token.as_deref());
                 }
             }

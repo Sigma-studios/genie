@@ -105,6 +105,12 @@ impl State {
     }
 }
 
+impl State {
+    fn latest(&self, names: &[String]) -> Option<&Open> {
+        self.windows.values().filter(|open| !open.skip_taskbar && matches(&open.app_id, names)).max_by_key(|open| open.last_active)
+    }
+}
+
 pub struct Windows {
     queue: EventQueue<State>,
     state: State,
@@ -128,18 +134,23 @@ impl Windows {
         Self { queue, state }
     }
 
+    /// Whether the app with one of these names has a window, as far as we
+    /// can tell.
+    pub fn has(&mut self, names: &[String]) -> bool {
+        self.dispatch();
+        self.state.latest(names).is_some()
+    }
+
+    /// wayapp's thread reads the connection: this just handles what it read.
+    fn dispatch(&mut self) {
+        let _ = self.queue.dispatch_pending(&mut self.state);
+    }
+
     /// Brings forward the latest window of the app with one of these names.
     /// `false` if it has none, or if we can't tell: then it should just start.
     pub fn focus(&mut self, names: &[String]) -> bool {
-        // wayapp's thread reads the connection: this just handles what it read.
-        let _ = self.queue.dispatch_pending(&mut self.state);
-        let found = self
-            .state
-            .windows
-            .values()
-            .filter(|open| !open.skip_taskbar && matches(&open.app_id, names))
-            .max_by_key(|open| open.last_active);
-        let Some(open) = found else {
+        self.dispatch();
+        let Some(open) = self.state.latest(names) else {
             log::debug!("no window for {names:?}");
             return false;
         };

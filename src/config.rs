@@ -91,6 +91,9 @@ pub struct Launch {
     /// Given its window names, comma-separated, then `--` and the app's
     /// command, to start it beside when it has no window.
     pub bring: Vec<String>,
+    /// An app's open window, brought to the screen in front: Enter. Given
+    /// what bring is; without it, the window comes forward where it is.
+    pub front: Vec<String>,
 }
 
 /// Read at every launch, not once: a rebuild changes it, and it's small.

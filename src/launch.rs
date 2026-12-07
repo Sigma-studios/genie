@@ -48,6 +48,13 @@ pub fn bring(names: &[String], argv: &[String]) -> Option<Vec<String>> {
     brought(&config::load_launch().bring, names, argv, on_path)
 }
 
+/// What brings an app's open window to the screen in front (launch.toml's
+/// front), given what bring is. `None` without one: then Génie brings the
+/// window forward where it is.
+pub fn front(names: &[String], argv: &[String]) -> Option<Vec<String>> {
+    brought(&config::load_launch().front, names, argv, on_path)
+}
+
 fn brought(prefix: &[String], names: &[String], argv: &[String], exists: impl Fn(&str) -> bool) -> Option<Vec<String>> {
     let program = prefix.first()?;
     if !exists(program) {
