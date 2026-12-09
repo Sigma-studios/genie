@@ -47,6 +47,9 @@ pub struct PowerEntry {
     pub id: String,
     /// `/this` runs it.
     pub name: String,
+    /// Other names that run it too (`/reboot` for `/restart`).
+    #[serde(default)]
+    pub aliases: Vec<String>,
     pub title: String,
     pub icon: String,
     pub command: Vec<String>,
@@ -59,6 +62,9 @@ pub struct PowerEntry {
 pub struct CustomCommand {
     /// `/this` runs it.
     pub name: String,
+    /// Other names that run it too.
+    #[serde(default)]
+    pub aliases: Vec<String>,
     pub title: String,
     pub icon: String,
     pub command: Vec<String>,
@@ -188,6 +194,7 @@ mod tests {
             icon = "media-record"
             command = ["gsr-start"]
             shortcut = "Ctrl+Alt+Home"
+            aliases = ["rec"]
 
             [[command]]
             name = "hello"
@@ -199,6 +206,23 @@ mod tests {
         assert_eq!(commands[0].shortcut.as_deref(), Some("Ctrl+Alt+Home"));
         assert_eq!(commands[1].shortcut, None);
         assert_eq!(commands[1].command, ["notify-send", "hello"]);
+        assert_eq!(commands[0].aliases, ["rec"]);
+        assert!(commands[1].aliases.is_empty());
+    }
+
+    #[test]
+    fn power_entries_take_aliases() {
+        let text = r#"
+            [[power]]
+            id = "Reboot"
+            name = "restart"
+            aliases = ["reboot"]
+            title = "Restart"
+            icon = "system-reboot"
+            command = ["session-power", "reboot"]
+        "#;
+        let config = toml::from_str::<Config>(text).unwrap();
+        assert_eq!(config.power[0].aliases, ["reboot"]);
     }
 }
 
@@ -230,9 +254,10 @@ fn engines() -> Vec<Engine> {
 /// lists them, which is the menu behind Ctrl+Alt+Delete. org.kde.Shutdown acts
 /// without KDE's prompt.
 fn power() -> Vec<PowerEntry> {
-    let entry = |id: &str, name: &str, title: &str, icon: &str, command: &[&str]| PowerEntry {
+    let entry = |id: &str, name: &str, aliases: &[&str], title: &str, icon: &str, command: &[&str]| PowerEntry {
         id: id.into(),
         name: name.into(),
+        aliases: aliases.iter().map(|s| s.to_string()).collect(),
         title: title.into(),
         icon: icon.into(),
         command: command.iter().map(|s| s.to_string()).collect(),
@@ -240,9 +265,9 @@ fn power() -> Vec<PowerEntry> {
     };
     let shutdown = |method: &'static str| ["qdbus", "org.kde.Shutdown", "/Shutdown", method];
     vec![
-        entry("Poweroff", "shutdown", "Shut down", "system-shutdown", &shutdown("org.kde.Shutdown.logoutAndShutdown")),
-        entry("Reboot", "restart", "Restart", "system-reboot", &shutdown("org.kde.Shutdown.logoutAndReboot")),
-        entry("Logout", "logout", "Log out", "system-log-out", &shutdown("org.kde.Shutdown.logout")),
-        entry("Lock", "lock", "Lock", "system-lock-screen", &["loginctl", "lock-session"]),
+        entry("Poweroff", "shutdown", &["poweroff"], "Shut down", "system-shutdown", &shutdown("org.kde.Shutdown.logoutAndShutdown")),
+        entry("Reboot", "restart", &["reboot"], "Restart", "system-reboot", &shutdown("org.kde.Shutdown.logoutAndReboot")),
+        entry("Logout", "logout", &[], "Log out", "system-log-out", &shutdown("org.kde.Shutdown.logout")),
+        entry("Lock", "lock", &[], "Lock", "system-lock-screen", &["loginctl", "lock-session"]),
     ]
 }

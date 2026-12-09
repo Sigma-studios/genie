@@ -58,7 +58,8 @@ The commands start the daemon if it isn't running. `RUST_LOG=genie=debug` shows 
 ## Configuration
 
 `~/.config/genie/config.toml` is optional. Replacing `websearch` or `power` replaces the
-whole list; the defaults are in `src/config.rs`.
+whole list; the defaults are in `src/config.rs`. A `power` entry, like a command in
+`commands.toml`, can have `aliases`, other names that run it (`/reboot` for `/restart`).
 
     terminal = ["wezterm", "start", "--"]
 
@@ -85,6 +86,7 @@ bind `shortcut`: it's shown beside the command, for a key you've bound elsewhere
     icon = "media-record"
     command = ["gsr-start"]
     shortcut = "Ctrl+Alt+Home"
+    aliases = ["rec"]
 
     [[command]]
     name = "clip"

@@ -39,7 +39,8 @@ impl Plugin for Custom {
         self.0
             .iter()
             .map(|entry| {
-                let command = Command::new(&entry.name, &[], &entry.title, &entry.icon).action(action(entry, argv(entry, "")));
+                let aliases: Vec<&str> = entry.aliases.iter().map(String::as_str).collect();
+                let command = Command::new(&entry.name, &aliases, &entry.title, &entry.icon).action(action(entry, argv(entry, "")));
                 match &entry.shortcut {
                     Some(shortcut) => command.shortcut(shortcut),
                     None => command,
@@ -74,6 +75,7 @@ mod tests {
     fn a_command_shows_its_shortcut_only_if_it_has_one() {
         let entry = |shortcut: Option<&str>| CustomCommand {
             name: "record-start".into(),
+            aliases: Vec::new(),
             title: "Recording: start".into(),
             icon: "media-record".into(),
             command: vec!["gsr-start".into()],
@@ -90,6 +92,7 @@ mod tests {
     fn typed_words_are_passed_on_only_when_it_takes_arguments() {
         let entry = |arguments| CustomCommand {
             name: "clip".into(),
+            aliases: Vec::new(),
             title: "Recording: save replay".into(),
             icon: "document-save".into(),
             command: vec!["gsr-replay".into()],

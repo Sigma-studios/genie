@@ -29,7 +29,10 @@ impl Plugin for Power {
     fn commands(&self) -> Vec<Command> {
         self.0
             .iter()
-            .map(|entry| Command::new(&entry.name, &[], &format!("Power: {}", entry.title), &entry.icon).action(action(entry)))
+            .map(|entry| {
+                let aliases: Vec<&str> = entry.aliases.iter().map(String::as_str).collect();
+                Command::new(&entry.name, &aliases, &format!("Power: {}", entry.title), &entry.icon).action(action(entry))
+            })
             .collect()
     }
 
@@ -53,5 +56,6 @@ mod tests {
         assert!(commands.iter().all(|c| c.description.starts_with("Power:") && c.action.is_some()));
         let asks: Vec<bool> = commands.iter().map(|c| c.action.as_ref().unwrap().confirm.is_some()).collect();
         assert_eq!(asks, [true, true, true, false], "all but locking the screen ask first");
+        assert_eq!(commands[1].aliases, ["reboot"]);
     }
 }
