@@ -19,6 +19,7 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::RwLock;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -37,17 +38,147 @@ struct App {
     cwd: Option<PathBuf>,
     /// Name and command of the entry's extra actions.
     actions: Vec<(String, Vec<String>)>,
+    /// What it opens, for Open with.
+    mime_types: Vec<String>,
+    /// Its command on a file, `%f` or `%u` standing for it. `None` when it
+    /// takes none.
+    opens: Option<Opens>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Opens {
+    exec: String,
+    terminal: bool,
+    file: PathBuf,
+}
+
+/// The apps, and which opens what by default.
+#[derive(Default)]
+struct Catalog {
+    apps: Vec<App>,
+    associations: Associations,
 }
 
 pub struct Apps {
-    apps: RwLock<Vec<App>>,
+    catalog: Arc<RwLock<Catalog>>,
     terminal: Vec<String>,
 }
 
 impl Apps {
     pub fn new(terminal: Vec<String>) -> Self {
-        let apps = RwLock::new(scan(&terminal));
-        Self { apps, terminal }
+        let catalog = Arc::new(RwLock::new(Catalog { apps: scan(&terminal), associations: Associations::load() }));
+        Self { catalog, terminal }
+    }
+
+    /// For the files plugin: what else opens a file.
+    pub fn openers(&self) -> Openers {
+        Openers { catalog: self.catalog.clone(), terminal: self.terminal.clone() }
+    }
+}
+
+/// The apps that open a kind of file, for Open with.
+#[derive(Clone, Default)]
+pub struct Openers {
+    catalog: Arc<RwLock<Catalog>>,
+    terminal: Vec<String>,
+}
+
+/// An app, and its command on one file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Opener {
+    pub id: String,
+    pub name: String,
+    pub argv: Vec<String>,
+    pub cwd: Option<PathBuf>,
+}
+
+impl Openers {
+    /// What opens this file or folder, but what xdg-open would already: the
+    /// default is Enter's. By name.
+    pub fn of(&self, path: &str, dir: bool) -> Vec<Opener> {
+        let types = mime_types(path, dir);
+        let catalog = self.catalog.read().unwrap();
+        let default = types.iter().find_map(|t| catalog.associations.default_app(t, &catalog.apps));
+        let mut openers: Vec<Opener> = catalog
+            .apps
+            .iter()
+            .filter(|app| Some(app.id.as_str()) != default)
+            .filter(|app| types.iter().any(|t| catalog.associations.opens(app, t)))
+            .filter_map(|app| {
+                Some(Opener {
+                    id: app.id.clone(),
+                    name: app.localized_name.clone().unwrap_or_else(|| app.name.clone()),
+                    argv: app.open_with(path, &self.terminal)?,
+                    cwd: app.cwd.clone(),
+                })
+            })
+            .collect();
+        openers.sort_by_key(|o| o.name.to_lowercase());
+        openers.dedup_by(|a, b| a.name == b.name && a.argv == b.argv);
+        openers
+    }
+}
+
+/// A file's types, by its name: whatever opens text opens any text.
+fn mime_types(path: &str, dir: bool) -> Vec<String> {
+    if dir {
+        return vec!["inode/directory".into()];
+    }
+    let mut types: Vec<String> = mime_guess::from_path(path).iter().map(|m| m.essence_str().to_string()).collect();
+    if types.iter().any(|t| t.starts_with("text/")) && !types.iter().any(|t| t == "text/plain") {
+        types.push("text/plain".into());
+    }
+    types
+}
+
+/// mimeapps.list: the default app for a type, those added to it, and those
+/// taken off. The first file that says wins, the user's before the system's.
+#[derive(Default, Debug)]
+struct Associations {
+    defaults: HashMap<String, Vec<String>>,
+    added: HashMap<String, Vec<String>>,
+    removed: HashMap<String, Vec<String>>,
+}
+
+impl Associations {
+    fn load() -> Self {
+        let config_dirs = std::env::var("XDG_CONFIG_DIRS").unwrap_or_else(|_| "/etc/xdg".into());
+        let files = std::iter::once(config::config_home())
+            .chain(config_dirs.split(':').filter(|d| !d.is_empty()).map(PathBuf::from))
+            .chain(data_dirs().into_iter().map(|d| d.join("applications")))
+            .map(|dir| dir.join("mimeapps.list"));
+        let mut associations = Self::default();
+        for file in files {
+            if let Ok(text) = std::fs::read_to_string(file) {
+                associations.read(&text);
+            }
+        }
+        associations
+    }
+
+    fn read(&mut self, text: &str) {
+        let groups = groups(text);
+        let ids = |value: &String| value.split(';').filter(|i| !i.is_empty()).map(|i| i.trim_end_matches(".desktop").to_string()).collect::<Vec<_>>();
+        for (group, map) in [("Default Applications", &mut self.defaults), ("Added Associations", &mut self.added), ("Removed Associations", &mut self.removed)] {
+            for (mime, value) in groups.get(group).into_iter().flatten() {
+                let ids = ids(value);
+                if group == "Default Applications" {
+                    map.entry(mime.clone()).or_insert(ids);
+                } else {
+                    map.entry(mime.clone()).or_default().extend(ids);
+                }
+            }
+        }
+    }
+
+    /// The first default that's installed.
+    fn default_app<'a>(&self, mime: &str, apps: &'a [App]) -> Option<&'a str> {
+        self.defaults.get(mime)?.iter().find_map(|id| apps.iter().find(|app| app.id == *id)).map(|app| app.id.as_str())
+    }
+
+    fn opens(&self, app: &App, mime: &str) -> bool {
+        let listed = |map: &HashMap<String, Vec<String>>| map.get(mime).is_some_and(|ids| ids.contains(&app.id));
+        (app.mime_types.iter().any(|t| t == mime) || listed(&self.added)) && !listed(&self.removed)
     }
 }
 
@@ -61,13 +192,13 @@ impl Plugin for Apps {
     }
 
     fn refresh(&self) {
-        let apps = scan(&self.terminal);
-        *self.apps.write().unwrap() = apps;
+        let catalog = Catalog { apps: scan(&self.terminal), associations: Associations::load() };
+        *self.catalog.write().unwrap() = catalog;
     }
 
     fn query(&self, query: &Query) {
-        let apps = self.apps.read().unwrap();
-        let items = apps.iter().filter_map(|app| {
+        let catalog = self.catalog.read().unwrap();
+        let items = catalog.apps.iter().filter_map(|app| {
             let executable = app.argv.first().and_then(|a| a.rsplit('/').next()).unwrap_or("");
             let mut fields = vec![(app.name.as_str(), 1.0), (app.generic_name.as_str(), 0.7), (executable, 0.6)];
             if let Some(name) = &app.localized_name {
@@ -120,6 +251,14 @@ impl App {
             names.extend(program.rsplit('/').next().map(String::from));
         }
         names
+    }
+
+    /// Its command on this file.
+    fn open_with(&self, path: &str, terminal: &[String]) -> Option<Vec<String>> {
+        let opens = self.opens.as_ref()?;
+        let name = self.localized_name.as_ref().unwrap_or(&self.name);
+        let argv = parse_exec(&opens.exec, self.icon.as_deref(), name, &opens.file, Some(path))?;
+        Some(if opens.terminal { terminal.iter().cloned().chain(argv).collect() } else { argv })
     }
 }
 
@@ -189,7 +328,7 @@ fn parse(id: &str, text: &str, locale: &str, desktops: &[&str], terminal: &[Stri
     }
     let icon = main.get("Icon").filter(|i| !i.is_empty()).cloned();
     let command = |exec: &str| -> Option<Vec<String>> {
-        let argv = parse_exec(exec, icon.as_deref(), &name, file)?;
+        let argv = parse_exec(exec, icon.as_deref(), &name, file, None)?;
         if yes("Terminal") { Some(terminal.iter().cloned().chain(argv).collect()) } else { Some(argv) }
     };
     let argv = command(get("Exec"))?;
@@ -215,6 +354,8 @@ fn parse(id: &str, text: &str, locale: &str, desktops: &[&str], terminal: &[Stri
         wm_class: main.get("StartupWMClass").filter(|c| !c.is_empty()).cloned(),
         argv,
         actions,
+        mime_types: get("MimeType").split(';').filter(|t| !t.is_empty()).map(String::from).collect(),
+        opens: takes_file(get("Exec")).then(|| Opens { exec: get("Exec").to_string(), terminal: yes("Terminal"), file: file.to_path_buf() }),
     })
 }
 
@@ -272,9 +413,14 @@ fn localized(group: &HashMap<String, String>, key: &str, locale: &str) -> Option
     group.get(&format!("{key}[{locale}]")).or_else(|| group.get(&format!("{key}[{language}]"))).cloned()
 }
 
-/// Exec's quoting and field codes. Génie opens nothing with an app, so the
-/// codes for files and URLs just go away.
-fn parse_exec(exec: &str, icon: Option<&str>, name: &str, file: &Path) -> Option<Vec<String>> {
+/// Whether Exec has somewhere to put a file.
+fn takes_file(exec: &str) -> bool {
+    exec.split_whitespace().any(|word| matches!(word.trim_matches('"'), "%f" | "%F" | "%u" | "%U"))
+}
+
+/// Exec's quoting and field codes. The codes for files and URLs get `target`,
+/// a path, for Open with, and otherwise just go away.
+fn parse_exec(exec: &str, icon: Option<&str>, name: &str, file: &Path, target: Option<&str>) -> Option<Vec<String>> {
     let mut words: Vec<(String, bool)> = Vec::new();
     let mut word = String::new();
     let mut started = false;
@@ -311,7 +457,9 @@ fn parse_exec(exec: &str, icon: Option<&str>, name: &str, file: &Path) -> Option
     let mut argv = Vec::new();
     for (word, _) in words {
         match word.as_str() {
-            "%f" | "%F" | "%u" | "%U" | "%d" | "%D" | "%n" | "%N" | "%v" | "%m" => {}
+            "%f" | "%F" => argv.extend(target.map(String::from)),
+            "%u" | "%U" => argv.extend(target.map(|t| crate::clipboard::file_uri(Path::new(t)))),
+            "%d" | "%D" | "%n" | "%N" | "%v" | "%m" => {}
             "%i" => {
                 if let Some(icon) = icon {
                     argv.push("--icon".to_string());
@@ -351,7 +499,7 @@ mod tests {
     use super::*;
 
     fn exec(text: &str) -> Vec<String> {
-        parse_exec(text, Some("icon"), "App", Path::new("/a.desktop")).unwrap()
+        parse_exec(text, Some("icon"), "App", Path::new("/a.desktop"), None).unwrap()
     }
 
     #[test]
@@ -361,8 +509,41 @@ mod tests {
         assert_eq!(exec(r#"sh -c "echo \"hi\"""#), ["sh", "-c", r#"echo "hi""#]);
         assert_eq!(exec("a %i %c 100%%"), ["a", "--icon", "icon", "App", "100%"]);
         assert_eq!(exec("env A=%k b"), ["env", "A=/a.desktop", "b"]);
-        assert!(parse_exec(r#"a "b"#, None, "", Path::new("")).is_none());
-        assert!(parse_exec("%U", None, "", Path::new("")).is_none());
+        assert!(parse_exec(r#"a "b"#, None, "", Path::new(""), None).is_none());
+        assert!(parse_exec("%U", None, "", Path::new(""), None).is_none());
+    }
+
+    #[test]
+    fn open_with_puts_the_file_where_exec_says() {
+        let opened = |exec: &str| parse_exec(exec, None, "", Path::new(""), Some("/a b/c.png")).unwrap();
+        assert_eq!(opened("gimp %U"), ["gimp", "file:///a%20b/c.png"]);
+        assert_eq!(opened("zeditor %F --new"), ["zeditor", "/a b/c.png", "--new"]);
+        assert!(takes_file("gimp %U") && takes_file(r#"a "%f""#));
+        assert!(!takes_file("steam %%U") && !takes_file("htop"));
+    }
+
+    #[test]
+    fn open_with_skips_the_default_and_what_was_taken_off() {
+        let app = |id: &str, types: &str| {
+            entry(&format!("[Desktop Entry]\nType=Application\nName={id}\nExec={id} %f\nMimeType={types}\n")).map(|mut a| {
+                a.id = id.into();
+                a
+            })
+        };
+        let apps: Vec<App> = [app("viewer", "image/png;"), app("gimp", "image/png;image/jpeg;"), app("zed", "text/plain;"), app("krita", "")]
+            .into_iter()
+            .flatten()
+            .collect();
+        let mut associations = Associations::default();
+        associations.read("[Default Applications]\nimage/png=missing.desktop;viewer.desktop;\n[Added Associations]\nimage/png=krita.desktop;\n");
+        associations.read("[Default Applications]\nimage/png=gimp.desktop\n[Removed Associations]\nimage/jpeg=gimp.desktop;\n");
+        let catalog = Arc::new(RwLock::new(Catalog { apps, associations }));
+        let openers = Openers { catalog, terminal: Vec::new() };
+        let names = |path: &str| openers.of(path, false).into_iter().map(|o| o.name).collect::<Vec<_>>();
+        assert_eq!(names("/x/a.png"), ["gimp", "krita"], "the first file's default wins");
+        assert_eq!(names("/x/a.jpg"), Vec::<String>::new());
+        assert_eq!(names("/x/a.rs"), ["zed"], "any text opens in what opens text");
+        assert_eq!(openers.of("/x/a.png", false)[0].argv, ["gimp", "/x/a.png"]);
     }
 
     fn entry(text: &str) -> Option<App> {

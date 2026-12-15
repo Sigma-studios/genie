@@ -3,6 +3,7 @@
 //! `genie activate` and `genie quit` talk to it, starting it first if need be.
 
 mod activation;
+mod clipboard;
 mod command_list;
 mod config;
 mod gpu;
@@ -240,6 +241,7 @@ struct Daemon {
     list: Option<ListWindow>,
     events: Sender<Event>,
     activation: Activation,
+    file_clipboard: clipboard::FileClipboard,
     ctx: egui::Context,
     input: WaylandToEguiInput,
     launcher: Launcher,
@@ -259,9 +261,11 @@ fn daemon() {
     listen(events.clone());
 
     let config = config::load();
+    let apps = plugins::apps::Apps::new(config.terminal.clone());
+    let files = plugins::files::Files::new(apps.openers(), config.terminal.clone());
     let plugins: Vec<Arc<dyn Plugin>> = vec![
-        Arc::new(plugins::apps::Apps::new(config.terminal.clone())),
-        Arc::new(plugins::files::Files),
+        Arc::new(apps),
+        Arc::new(files),
         Arc::new(plugins::spotify::Spotify::new(config.spotify)),
         Arc::new(plugins::zed::Zed::new(config.terminal.clone())),
         Arc::new(plugins::power::Power(config.power.clone())),
@@ -284,6 +288,7 @@ fn daemon() {
     probe.destroy();
     log::info!("GPU ready in {:?}", started.elapsed());
     let activation = Activation::new(&app.conn);
+    let file_clipboard = clipboard::FileClipboard::new(&app.conn);
     let windows = windows::Windows::new(&app.conn);
     // SAFETY: the connection outlives the clipboard: both last as long as the
     // daemon.
@@ -305,6 +310,7 @@ fn daemon() {
         list: None,
         events: events.clone(),
         activation,
+        file_clipboard,
         ctx,
         input,
         launcher: Launcher::new(plugin::Runner::new(plugins, events.clone()), history::History::open()),
@@ -734,6 +740,7 @@ impl Daemon {
             }
             Effect::Open(target) => launch::open(&target, token.as_deref()),
             Effect::Copy(text) => self.app.clipboard.store(text),
+            Effect::CopyFile(path) => self.file_clipboard.copy(&path),
             Effect::OpenCommandList => self.open_list(token.as_deref()),
             Effect::Call(call) => {
                 std::thread::spawn(move || call());

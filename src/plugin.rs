@@ -47,6 +47,8 @@ pub enum Effect {
     /// A file, folder or URL, in whatever handles it.
     Open(String),
     Copy(String),
+    /// A file itself, as file managers copy it (clipboard.rs).
+    CopyFile(PathBuf),
     /// The window listing every command.
     OpenCommandList,
     /// Anything else. Runs off the UI thread.

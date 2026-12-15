@@ -95,7 +95,7 @@ impl Plugin for Zed {
                 id: "dev.zed.Zed".into(),
             };
             let shell = Effect::Spawn {
-                argv: self.terminal.iter().cloned().chain(std::iter::once("fish".to_string())).collect(),
+                argv: launch::terminal_in(&self.terminal, &first),
                 cwd: Some(first.clone().into()),
                 id: "genie-terminal".into(),
             };

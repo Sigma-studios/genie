@@ -14,6 +14,8 @@
 //! before. Tab there stays in the regular search.
 
 use crate::config;
+use crate::launch;
+use crate::plugins::apps::Openers;
 use crate::plugin::AFTER_WEB;
 use crate::plugin::Action;
 use crate::plugin::Command;
@@ -56,7 +58,17 @@ const REGULAR_LIMIT: usize = 4;
 /// Below apps.
 const TIER: u8 = 1;
 
-pub struct Files;
+pub struct Files {
+    /// What else opens a file, for Open with.
+    openers: Openers,
+    terminal: Vec<String>,
+}
+
+impl Files {
+    pub fn new(openers: Openers, terminal: Vec<String>) -> Self {
+        Self { openers, terminal }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 struct Hit {
@@ -387,34 +399,46 @@ fn preview(path: &str) -> Option<Preview> {
     Some(Preview { path: path.into(), mtime: metadata.mtime(), size: metadata.len() })
 }
 
-/// A plain name in the regular search: a few files above the web search, and
-/// the rest below it.
-fn regular_items(hits: Vec<Hit>, more: Option<Item>) -> Vec<Item> {
-    hits.into_iter()
-        .enumerate()
-        .map(|(i, hit)| make_item(hit, "", "", i).tier(if i < REGULAR_LIMIT { TIER } else { AFTER_WEB }))
-        .chain(more.map(|m| m.tier(AFTER_WEB)))
-        .collect()
-}
-
-/// `command` is what Tab keeps in front of the path, like `/files `.
-fn make_item(hit: Hit, command: &str, typed: &str, position: usize) -> Item {
-    let dir = hit.kind == "dir";
-    let name = base_name(&hit.path).to_string();
-    let parent = Path::new(&hit.path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-    let subtitle = hit.bytes.map_or_else(|| parent.clone(), |b| format!("{} · {parent}", human(b)));
-    let slash = if dir { "/" } else { "" };
-    let mut item = Item::new(&hit.path, format!("{name}{slash}"), subtitle, file_icon(&hit.path, &hit.kind))
-        .action(Action::new("open", "Open", Effect::Open(hit.path.clone())));
-    if !dir {
-        item = item
-            .action(Action::new("folder", "Open the containing folder", Effect::Open(parent)))
-            .preview(preview(&hit.path));
+impl Files {
+    /// A plain name in the regular search: a few files above the web search,
+    /// and the rest below it.
+    fn regular_items(&self, hits: Vec<Hit>, more: Option<Item>) -> Vec<Item> {
+        hits.into_iter()
+            .enumerate()
+            .map(|(i, hit)| self.item(hit, "", "", i).tier(if i < REGULAR_LIMIT { TIER } else { AFTER_WEB }))
+            .chain(more.map(|m| m.tier(AFTER_WEB)))
+            .collect()
     }
-    // Keeps the daemon's order among results of the same rank.
-    item.action(Action::new("copy", "Copy the path", Effect::Copy(hit.path)))
-        .completion(format!("{command}{typed}{name}{slash}"))
-        .score(hit.rank.score() - position as f32 * 0.001)
+
+    /// `command` is what Tab keeps in front of the path, like `/files `.
+    /// Enter opens it, Alt its folder (a folder's own terminal); the rest are
+    /// in the list Alt+Down shows.
+    fn item(&self, hit: Hit, command: &str, typed: &str, position: usize) -> Item {
+        let dir = hit.kind == "dir";
+        let name = base_name(&hit.path).to_string();
+        let parent = Path::new(&hit.path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let subtitle = hit.bytes.map_or_else(|| parent.clone(), |b| format!("{} · {parent}", human(b)));
+        let slash = if dir { "/" } else { "" };
+        let mut item = Item::new(&hit.path, format!("{name}{slash}"), subtitle, file_icon(&hit.path, &hit.kind))
+            .action(Action::new("open", "Open", Effect::Open(hit.path.clone())));
+        if !dir {
+            item = item
+                .action(Action::new("folder", "Open the containing folder", Effect::Open(parent.clone())))
+                .preview(preview(&hit.path));
+        }
+        let there = if dir { hit.path.clone() } else { parent };
+        let shell = Effect::Spawn { argv: launch::terminal_in(&self.terminal, &there), cwd: Some(there.into()), id: "genie-terminal".into() };
+        item = item
+            .action(Action::new("terminal", "Open a terminal there", shell))
+            .action(Action::new("copy-file", if dir { "Copy the folder" } else { "Copy the file" }, Effect::CopyFile(hit.path.clone().into())))
+            .action(Action::new("copy", "Copy the path", Effect::Copy(hit.path.clone())));
+        for opener in self.openers.of(&hit.path, dir) {
+            let open = Effect::Spawn { argv: opener.argv, cwd: opener.cwd, id: opener.id.clone() };
+            item = item.action(Action::new(&format!("open-with:{}", opener.id), &format!("Open with {}", opener.name), open));
+        }
+        // The score keeps the daemon's order among results of the same rank.
+        item.completion(format!("{command}{typed}{name}{slash}")).score(hit.rank.score() - position as f32 * 0.001)
+    }
 }
 
 impl Plugin for Files {
@@ -444,7 +468,7 @@ impl Plugin for Files {
             // Nothing to say if the daemon's down: this wasn't asked for.
             if let Ok((hits, total)) = search(text) {
                 let more = more_item(text, hits.len(), total);
-                query.send(regular_items(hits, more));
+                query.send(self.regular_items(hits, more));
             }
             return;
         }
@@ -464,8 +488,8 @@ impl Plugin for Files {
             return;
         };
         match hits {
-            Ok(hits) if regular => query.send(hits.into_iter().enumerate().map(|(i, h)| make_item(h, "", &typed, i).tier(TIER)).collect()),
-            Ok(hits) => query.send(hits.into_iter().enumerate().map(|(i, h)| make_item(h, "/files ", &typed, i)).chain(more).collect()),
+            Ok(hits) if regular => query.send(hits.into_iter().enumerate().map(|(i, h)| self.item(h, "", &typed, i).tier(TIER)).collect()),
+            Ok(hits) => query.send(hits.into_iter().enumerate().map(|(i, h)| self.item(h, "/files ", &typed, i)).chain(more).collect()),
             Err(_) if regular => {}
             Err(error) => {
                 query.send(vec![Item::new("files.error", "Répertoire", error, Icon::Theme("dialog-warning".into())).score(1.0)]);
@@ -478,6 +502,32 @@ impl Plugin for Files {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn files() -> Files {
+        Files::new(Openers::default(), vec!["term".into(), "--".into()])
+    }
+
+    #[test]
+    fn files_and_folders_have_their_actions() {
+        let file = Hit { path: "/h/a b.png".into(), kind: "file".into(), bytes: Some(3), rank: Rank::Prefix };
+        let ids = |item: Item| item.actions.iter().map(|a| a.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(files().item(file.clone(), "", "", 0)), ["open", "folder", "terminal", "copy-file", "copy"]);
+        let dir = Hit { kind: "dir".into(), path: "/h/d".into(), ..file.clone() };
+        let item = files().item(dir, "", "", 0);
+        assert_eq!(ids(item.clone()), ["open", "terminal", "copy-file", "copy"]);
+        match &item.actions[1].effect {
+            Effect::Spawn { cwd, argv, .. } => {
+                assert_eq!(cwd.as_deref(), Some(Path::new("/h/d")), "a folder's terminal opens in it");
+                assert_eq!(&argv[..2], ["term", "--"]);
+                assert!(argv.iter().any(|a| a == "/h/d"), "and goes there itself");
+            }
+            _ => panic!("a terminal should start"),
+        }
+        match &files().item(file, "", "", 0).actions[2].effect {
+            Effect::Spawn { cwd, .. } => assert_eq!(cwd.as_deref(), Some(Path::new("/h")), "a file's in its folder"),
+            _ => panic!("a terminal should start"),
+        }
+    }
 
     #[test]
     fn ranks_like_the_daemon() {
@@ -542,7 +592,7 @@ mod tests {
     #[test]
     fn a_few_files_come_before_the_web_and_the_rest_after() {
         let hit = |i: usize| Hit { path: format!("/x/{i}.png"), kind: "file".into(), bytes: None, rank: Rank::Substring };
-        let items = regular_items((0..7).map(hit).collect(), None);
+        let items = files().regular_items((0..7).map(hit).collect(), None);
         let tiers: Vec<u8> = items.iter().map(|i| i.tier).collect();
         assert_eq!(tiers, [TIER, TIER, TIER, TIER, AFTER_WEB, AFTER_WEB, AFTER_WEB]);
         assert!(items[3].score > items[4].score, "the daemon's order stays");
@@ -554,7 +604,7 @@ mod tests {
         let more = more_item(".png", 1000, 13_456).unwrap();
         assert_eq!(more.title, "12\u{202f}456 more");
         let hit = |i: usize| Hit { path: format!("/x/{i}.png"), kind: "file".into(), bytes: None, rank: Rank::Substring };
-        let items = regular_items((0..1000).map(hit).collect(), Some(more));
+        let items = files().regular_items((0..1000).map(hit).collect(), Some(more));
         let last = items.last().unwrap();
         assert_eq!((last.id.as_str(), last.tier), ("files.more", AFTER_WEB));
         assert!(items.iter().all(|i| i.id == "files.more" || i.score > last.score), "below every file");
@@ -574,8 +624,8 @@ mod tests {
     #[test]
     fn tab_keeps_where_it_was_typed() {
         let hit = Hit { path: "/h/Projects/rust".into(), kind: "dir".into(), bytes: None, rank: Rank::Prefix };
-        assert_eq!(make_item(hit.clone(), "", "Projects/", 0).completion.as_deref(), Some("Projects/rust/"));
-        assert_eq!(make_item(hit, "/files ", "Projects/", 0).completion.as_deref(), Some("/files Projects/rust/"));
+        assert_eq!(files().item(hit.clone(), "", "Projects/", 0).completion.as_deref(), Some("Projects/rust/"));
+        assert_eq!(files().item(hit, "/files ", "Projects/", 0).completion.as_deref(), Some("/files Projects/rust/"));
     }
 
     #[test]

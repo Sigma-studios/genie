@@ -127,6 +127,23 @@ pub fn notify(message: &str) {
     run(command, None, None);
 }
 
+/// A terminal with a shell in this folder. The shell goes there itself: a
+/// terminal that hands the window to one already running, like `wezterm
+/// start`, starts it where that one is.
+pub fn terminal_in(terminal: &[String], dir: &str) -> Vec<String> {
+    let in_dir = ["sh", "-c", r#"cd -- "$1" && exec "$2""#, "sh", dir].map(String::from);
+    terminal.iter().cloned().chain(in_dir).chain(std::iter::once(shell())).collect()
+}
+
+/// The shell a terminal opens with: fish when it's there, or else the login
+/// shell.
+fn shell() -> String {
+    if on_path("fish") {
+        return "fish".into();
+    }
+    std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "sh".into())
+}
+
 /// The first of these programs on PATH.
 pub fn which(names: &[&str]) -> Option<String> {
     names.iter().find(|name| on_path(name)).map(|name| name.to_string())
@@ -161,6 +178,13 @@ mod tests {
         assert_eq!(brought(&[], &names, &argv, |_| true), None);
     }
 
+
+    #[test]
+    fn a_terminal_goes_to_its_folder_itself() {
+        let argv = terminal_in(&["wezterm".into(), "start".into(), "--".into()], "/a b");
+        assert_eq!(argv[..7], ["wezterm", "start", "--", "sh", "-c", r#"cd -- "$1" && exec "$2""#, "sh"]);
+        assert_eq!(argv[7], "/a b");
+    }
 
     #[test]
     fn unit_names_stay_valid() {
