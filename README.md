@@ -33,7 +33,8 @@ Shift+Enter does. Alt+Down lists them all. Tab, or Right at the end of the input
 twelve, and past those the list scrolls. Escape or
 clicking elsewhere hides.
 
-A file's or folder's other actions, in Alt+Down's list: a terminal there, copying the
+A file's or folder's other actions, in Alt+Down's list: a terminal there (for a file, in
+its folder with its path typed in fish, the cursor before it for a command), copying the
 file itself, copying its path, and opening it with the other apps that open its type, from
 their desktop entries and `mimeapps.list` (the default one is Enter's). A copied file
 pastes as a file in a file manager or a chat, an image also as its picture (a JPEG as a PNG

@@ -129,11 +129,29 @@ pub fn notify(message: &str) {
 
 /// A terminal with a shell in this folder. The shell goes there itself: a
 /// terminal that hands the window to one already running, like `wezterm
-/// start`, starts it where that one is.
-pub fn terminal_in(terminal: &[String], dir: &str) -> Vec<String> {
-    let in_dir = ["sh", "-c", r#"cd -- "$1" && exec "$2""#, "sh", dir].map(String::from);
-    terminal.iter().cloned().chain(in_dir).chain(std::iter::once(shell())).collect()
+/// start`, starts it where that one is. With `typed`, fish's first prompt has
+/// it written, quoted, the cursor before it, for a command to go in front;
+/// another shell just opens there.
+pub fn terminal_in(terminal: &[String], dir: &str, typed: Option<&str>) -> Vec<String> {
+    let shell = shell();
+    let fish = shell.rsplit('/').next() == Some("fish");
+    let in_dir: Vec<String> = match typed {
+        Some(typed) if fish => ["sh", "-c", r#"cd -- "$1" && GENIE_TYPED="$3" exec "$2" -C "$4""#, "sh", dir, &shell, typed, PREFILL]
+            .map(String::from)
+            .to_vec(),
+        _ => ["sh", "-c", r#"cd -- "$1" && exec "$2""#, "sh", dir, &shell].map(String::from).to_vec(),
+    };
+    terminal.iter().cloned().chain(in_dir).collect()
 }
+
+/// fish's init command for `typed`: once, at the first prompt, which is when
+/// the command line can be written.
+const PREFILL: &str = "function __genie_typed --on-event fish_prompt
+    functions -e __genie_typed
+    commandline -r -- (string escape -- $GENIE_TYPED)
+    commandline -C 0
+    set -e GENIE_TYPED
+end";
 
 /// The shell a terminal opens with: fish when it's there, or else the login
 /// shell.
@@ -181,9 +199,21 @@ mod tests {
 
     #[test]
     fn a_terminal_goes_to_its_folder_itself() {
-        let argv = terminal_in(&["wezterm".into(), "start".into(), "--".into()], "/a b");
+        let argv = terminal_in(&["wezterm".into(), "start".into(), "--".into()], "/a b", None);
         assert_eq!(argv[..7], ["wezterm", "start", "--", "sh", "-c", r#"cd -- "$1" && exec "$2""#, "sh"]);
         assert_eq!(argv[7], "/a b");
+        assert_eq!(argv.len(), 9);
+    }
+
+    #[test]
+    fn fish_starts_with_the_file_typed() {
+        // Only where fish is the shell.
+        if shell() != "fish" {
+            return;
+        }
+        let argv = terminal_in(&[], "/a b", Some("/a b/c'd.txt"));
+        assert_eq!(argv[..2], ["sh", "-c"]);
+        assert_eq!(argv[3..], ["sh", "/a b", "fish", "/a b/c'd.txt", PREFILL]);
     }
 
     #[test]

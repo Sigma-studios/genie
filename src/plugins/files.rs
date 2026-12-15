@@ -426,8 +426,13 @@ impl Files {
                 .action(Action::new("folder", "Open the containing folder", Effect::Open(parent.clone())))
                 .preview(preview(&hit.path));
         }
-        let there = if dir { hit.path.clone() } else { parent };
-        let shell = Effect::Spawn { argv: launch::terminal_in(&self.terminal, &there), cwd: Some(there.into()), id: "genie-terminal".into() };
+        // A file's own path is typed in, for a command to go before it.
+        let (there, prefill) = if dir { (hit.path.clone(), None) } else { (parent, Some(hit.path.as_str())) };
+        let shell = Effect::Spawn {
+            argv: launch::terminal_in(&self.terminal, &there, prefill),
+            cwd: Some(there.into()),
+            id: "genie-terminal".into(),
+        };
         item = item
             .action(Action::new("terminal", "Open a terminal there", shell))
             .action(Action::new("copy-file", if dir { "Copy the folder" } else { "Copy the file" }, Effect::CopyFile(hit.path.clone().into())))
