@@ -364,8 +364,8 @@ fn list_real(query: &str) -> Vec<Hit> {
     hits
 }
 
-/// `folder/name` or `~/path`. A leading slash is a command, so `/files /etc` is
-/// how to reach those.
+/// `folder/name`, `~/path` or `/home/path`. A leading slash is otherwise a
+/// command (plugin.rs), so `/files /` is how to list the root itself.
 fn is_path(text: &str) -> bool {
     text.contains('/') || text.starts_with('~')
 }
@@ -624,6 +624,23 @@ mod tests {
         assert!(is_path("Projects/r"));
         assert!(is_path("~/Doc"));
         assert!(!is_path("projects"));
+    }
+
+    #[test]
+    fn a_path_from_the_root_lists_the_folder() {
+        let dir = std::env::temp_dir().join(format!("genie-path-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("screenshots")).unwrap();
+        std::fs::write(dir.join("banner.png"), b"1").unwrap();
+        let (events, received) = std::sync::mpsc::channel();
+        let mut runner = crate::plugin::Runner::new(vec![std::sync::Arc::new(files())], events);
+        let typed = format!("{}/", dir.display());
+        assert_eq!(runner.run(&typed).pending, 1, "the files plugin is asked");
+        let crate::Event::Results { items, .. } = received.recv().unwrap() else { panic!("results come first") };
+        let mut found: Vec<_> = items.into_iter().map(|i| (i.title, i.completion.unwrap())).collect();
+        found.sort();
+        let expected = ["banner.png", "screenshots/"].map(|name| (name.to_string(), format!("{typed}{name}")));
+        assert_eq!(found, expected);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

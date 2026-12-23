@@ -2,11 +2,13 @@
 //! items, on its own thread, and sends them as they come.
 //!
 //! Typing without a slash is the regular search: apps, then files, then the web.
-//! Everything else is a command: `/` lists them, `/maps paris` runs one.
+//! Everything else is a command: `/` lists them, `/maps paris` runs one. Except a
+//! path from the root, `/home/me/`, which is a regular search too.
 
 use crate::Event;
 use crate::launch::Place;
 use crate::matcher;
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
@@ -262,13 +264,16 @@ enum Parsed<'a> {
     Run(&'a str, &'a str),
 }
 
-fn parse(text: &str, known: impl Fn(&str) -> bool) -> Parsed<'_> {
+/// `at_root` says whether a folder of that name is at the root of the disk.
+fn parse(text: &str, known: impl Fn(&str) -> bool, at_root: impl Fn(&str) -> bool) -> Parsed<'_> {
     let Some(rest) = text.strip_prefix('/') else { return Parsed::Regular };
+    // `/home/…`: a path, once its first folder is typed whole, slash included.
+    let is_path = || rest.split_once('/').is_some_and(|(first, _)| !first.is_empty() && at_root(first));
     match rest.split_once(char::is_whitespace) {
         Some((name, arguments)) if known(name) => Parsed::Run(name, arguments),
-        Some(_) => Parsed::List(rest),
         None if known(rest) => Parsed::Run(rest, ""),
-        None => Parsed::List(rest),
+        _ if is_path() => Parsed::Regular,
+        _ => Parsed::List(rest),
     }
 }
 
@@ -301,7 +306,8 @@ impl Runner {
     pub fn run(&mut self, text: &str) -> Started {
         self.cancel();
         let all = self.commands();
-        let parsed = parse(text, |name| name == LIST || all.iter().any(|(_, c)| c.answers_to(name)));
+        let known = |name: &str| name == LIST || all.iter().any(|(_, c)| c.answers_to(name));
+        let parsed = parse(text, known, |name| Path::new("/").join(name).is_dir());
         let mut items = Vec::new();
         let chosen: Vec<(Arc<dyn Plugin>, String, Option<String>)> = match parsed {
             Parsed::Regular if text.trim().is_empty() => Vec::new(),
@@ -428,16 +434,35 @@ mod tests {
         ["maps", "power"].contains(&name)
     }
 
+    fn at_root(name: &str) -> bool {
+        ["home", "etc", "maps"].contains(&name)
+    }
+
     #[test]
     fn input_is_parsed() {
-        assert_eq!(parse("firefox", known), Parsed::Regular);
-        assert_eq!(parse("a /maps", known), Parsed::Regular);
-        assert_eq!(parse("/", known), Parsed::List(""));
-        assert_eq!(parse("/ma", known), Parsed::List("ma"));
-        assert_eq!(parse("/maps", known), Parsed::Run("maps", ""));
-        assert_eq!(parse("/maps paris texas", known), Parsed::Run("maps", "paris texas"));
-        assert_eq!(parse("/maps ", known), Parsed::Run("maps", ""));
-        assert_eq!(parse("/nope x", known), Parsed::List("nope x"));
+        assert_eq!(parse("firefox", known, at_root), Parsed::Regular);
+        assert_eq!(parse("a /maps", known, at_root), Parsed::Regular);
+        assert_eq!(parse("/", known, at_root), Parsed::List(""));
+        assert_eq!(parse("/ma", known, at_root), Parsed::List("ma"));
+        assert_eq!(parse("/maps", known, at_root), Parsed::Run("maps", ""));
+        assert_eq!(parse("/maps paris texas", known, at_root), Parsed::Run("maps", "paris texas"));
+        assert_eq!(parse("/maps ", known, at_root), Parsed::Run("maps", ""));
+        assert_eq!(parse("/nope x", known, at_root), Parsed::List("nope x"));
+    }
+
+    #[test]
+    fn paths_from_the_root_are_searched() {
+        for path in ["/home/", "/home/me/Projects/", "/home/me/two words/a", "/etc/hos"] {
+            assert_eq!(parse(path, known, at_root), Parsed::Regular, "{path}");
+        }
+        // Not yet a path, or not one here: still the commands.
+        assert_eq!(parse("/home", known, at_root), Parsed::List("home"));
+        assert_eq!(parse("/hom/me", known, at_root), Parsed::List("hom/me"));
+        assert_eq!(parse("//", known, at_root), Parsed::List("/"));
+        assert_eq!(parse("/nope /etc/", known, at_root), Parsed::List("nope /etc/"));
+        // A command wins, whatever follows it.
+        assert_eq!(parse("/maps", known, at_root), Parsed::Run("maps", ""));
+        assert_eq!(parse("/maps /etc/", known, at_root), Parsed::Run("maps", "/etc/"));
     }
 
     #[test]
